@@ -14,7 +14,7 @@ from traj_gen.harness.episodes import save_trajectory
 from traj_gen.harness.presets import PRESETS
 from traj_gen.observation.prompting import PromptBuilder
 from traj_gen.observation.scene import Scene, track_motion
-from traj_gen.outputs.skills import FORCE_CONFIG, Config, SidedSocialForce, SocialForce, crossing, pass_substeps, side_is_free, turning_sign, walk_substeps
+from traj_gen.outputs.skills import FORCE_CONFIG, Config, SidedSocialForce, SocialForce, VO_MARGIN_M, crossing, pass_substeps, side_is_free, turning_sign, vo_pass_substeps, walk_substeps
 
 LAAS_SITE = {**SITE, "footprint_m": [0.668, 0.668]}  # the PR2 at LAAS
 HALF_SIDE = 2.0  # the 3.5 m room: walls 2.0 m from the centre
@@ -167,6 +167,100 @@ def test_a_walker_overtaking_a_laas_robot_moving_away_on_its_line_stays_outside_
     closest, contact = closest_to_laas_robot(robot, side, 1.8, 50, 1.25)
     print("moving LAAS robot", side, "closest", closest, "contact", contact)
     assert closest > contact
+
+
+# Velocity obstacle passes
+
+
+def vo_run(others, kinds, side, passed=0, speed=1.0, goal=GOAL, start=WALKER, steps=50, site=LAAS_SITE, sign=0):
+    """The vo_pass_substeps of a person from start to goal past the series others (kinds: "robot" or "human", radii as SkillPlanner builds them):
+    (positions, distances to the passed agent, contact distance of the passed agent, final sign)."""
+    ids = {"robot": "robot", "human": "human1"}
+    radii = [pair_distances("human0", ids[k], site)[0] + VO_MARGIN_M[k] for k in kinds]
+    positions, _, sign, distances, _ = vo_pass_substeps(np.array(start, float), np.array(goal, float), speed, others, radii, passed, 0, side, sign, HALF_SIDE, steps)
+    return positions, distances, pair_distances("human0", ids[kinds[passed]], site)[0], sign
+
+
+def closest_index(distances):
+    return int(np.argmin(distances))
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_vo_walker_passes_a_standing_laas_robot_on_its_line_outside_the_margin(side):
+    positions, distances, contact, _ = vo_run([series((0.0, 0.0), (0.0, 0.0))], ["robot"], side, speed=1.25, steps=60)
+    print("VO standing robot", side, "closest", distances.min(), "contact", contact, "end", positions[-1])
+    assert distances.min() >= contact + VO_MARGIN_M["robot"] - 0.02
+    assert np.linalg.norm(positions[-1] - GOAL) < 0.25 or positions[-1][1] > 1.0
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_vo_walker_overtakes_a_laas_robot_moving_away_on_its_line(side):
+    robot = series((0.0, -0.6), (0.0, 0.3))
+    positions, distances, contact, _ = vo_run([robot], ["robot"], side, speed=1.25, goal=(0.0, 1.8), steps=50)
+    print("VO moving robot", side, "closest", distances.min(), "contact", contact)
+    assert distances.min() >= contact
+
+
+@pytest.mark.parametrize("side", ["in front", "behind"])
+def test_vo_walker_crosses_a_crossing_robot_on_the_chosen_side(side):
+    robot = series((-1.0, 0.0), (0.3, 0.0))
+    positions, distances, contact, _ = vo_run([robot], ["robot"], side, steps=50)
+    k = closest_index(distances)
+    q = positions[k] - robot[k + 1]
+    print("VO crossing robot", side, "closest", distances.min(), "contact", contact, "q.v", q @ np.array([0.3, 0.0]))
+    assert distances.min() >= contact
+    assert (q @ np.array([0.3, 0.0]) > 0) == (side == "in front")
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_vo_walker_passes_a_head_on_person_on_the_chosen_side(side):
+    person = series((0.0, 1.5), (0.0, -1.0))
+    positions, distances, contact, _ = vo_run([person], ["human"], side, steps=40)
+    k = closest_index(distances)
+    print("VO head-on person", side, "closest", distances.min(), "contact", contact)
+    assert distances.min() >= contact
+    assert np.sign(cross(D, person[k + 1] - positions[k])) == (1 if side == "left" else -1)
+
+
+def test_vo_second_agent_is_avoided_while_passing_the_named_one():
+    robot = series((0.0, 0.0), (0.0, 0.0))
+    person = series((0.45, -0.3), (0.0, 0.0))  # stands near the walker's path, on its right of the robot's left-hand pass
+    others = [robot, person]
+    positions, distances, contact, _ = vo_run(others, ["robot", "human"], "right", speed=1.0, steps=60)
+    to_person = np.linalg.norm(positions - person[1:61], axis=1)
+    contact_person = pair_distances("human0", "human1", LAAS_SITE)[0]
+    print("VO two agents: robot closest", distances.min(), "person closest", to_person.min(), "person contact", contact_person)
+    assert to_person.min() >= contact_person and distances.min() >= contact
+
+
+def test_vo_walker_starting_inside_the_margin_moves_away():
+    """With the goal away from the robot the walker leaves the margin. With the goal beyond the robot the selection rule gives the zero
+    velocity (the closest clear candidate to the preferred velocity), so the walker stands: the distance does not shrink."""
+    robot = series((0.0, 0.0), (0.0, 0.0))
+    contact = pair_distances("human0", "robot", LAAS_SITE)[0]
+    start = (0.0, -(contact + 0.1))  # outside contact, inside contact + 0.2
+    first = np.linalg.norm(np.array(start) - robot[0])
+    _, away, _, _ = vo_run([robot], ["robot"], "left", start=start, goal=(0.0, -1.8), steps=10)
+    print("VO inside margin, goal away: start", first, "after 3 steps", away[2], "after 10", away[-1])
+    assert away[0] > first and away[2] > away[0] and away[-1] >= contact + VO_MARGIN_M["robot"] - 0.02
+    _, beyond, _, _ = vo_run([robot], ["robot"], "left", start=start, steps=10)
+    print("VO inside margin, goal beyond: after 10", beyond[-1])
+    assert beyond.min() >= first - 1e-9
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_vo_walker_stays_inside_the_shrunk_room(side):
+    robot = series((1.6, 0.0), (0.0, 0.0))
+    positions, _, _, _ = vo_run([robot], ["robot"], side, start=(1.7, -1.5), goal=(1.7, 1.6), steps=60)
+    print("VO walls", side, "max |xy|", np.abs(positions).max())
+    assert np.abs(positions).max() <= HALF_SIDE - 0.15 + 1e-9
+
+
+def test_vo_is_deterministic():
+    robot = series((-1.0, 0.0), (0.3, 0.0))
+    a = vo_run([robot], ["robot"], "behind")[0]
+    b = vo_run([robot], ["robot"], "behind")[0]
+    np.testing.assert_array_equal(a, b)
 
 
 def test_the_agent_is_read_from_the_series_at_each_substep():
