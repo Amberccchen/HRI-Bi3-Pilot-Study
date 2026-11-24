@@ -26,7 +26,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from preprocessing.bi3_derived import INPUT_HZ, SCORED_STEP
-from traj_gen.agents import PERSON_BODY_RADIUS_M, SPEED_CAP_M_S, agent_kind, body_radius, pair_distances, room_half_side
+from traj_gen.agents import PERSON_BODY_RADIUS_M, SPEED_CAP_M_S, agent_kind, pair_distances, room_half_side
 from traj_gen.observation import load_prompt
 from traj_gen.observation.scene import DT, Scene, person_name, series_velocity
 from traj_gen.outputs.planner import QueryPlanner
@@ -72,13 +72,17 @@ REPLY_AGENTS = {"robot": "robot", "human": "person"}  # an other agent's kind ->
 class SidedSocialForce(SocialForce):
     """The pedestrian force of PySocialForce 1.1.2 (forces.SocialForce, MIT licence, github.com/yuxiang-gao/PySocialForce), the model of
     Moussaid, Helbing, Garnier, Johansson, Combe and Theraulaz 2009, "Experimental study of the behavioural mechanisms underlying
-    self-organization in human crowds", Proc. R. Soc. B 276:2755. Per pair, with the interaction vector D = lambda (v_other - v_self)
+    self-organization in human crowds", Proc. R. Soc. B 276:2755. The distance is the gap between body edges, the form of Helbing, Farkas
+    and Vicsek 2000, "Simulating dynamical features of escape panic", Nature 407:487 (Eq. 2, A exp((r_ij - d_ij) / B)) and of Johansson,
+    Helbing and Shukla 2007, Advances in Complex Systems 10:271 (Eq. 6). Moussaid's parameters (lambda 2.0, gamma 0.35, n 2, n' 3, factor
+    5.1) were fitted to the centre distance of point-like walkers and are used here unchanged, not refit for the edge gap. Per pair, with the interaction vector D = lambda (v_other - v_self)
     + e (e: unit vector from the other to self), t = D / |D|, theta the angle from e to t and B = gamma |D|:
         f = exp(-d / B - (n' B theta)^2) t + s exp(-d / B - (n B theta)^2) left_normal(t)
     Three edits to the package's computation:
     - the turning side s is the given side (+1 keeps the other on self's left, -1 on its right) instead of -sign(theta).
-    - d is the centre distance minus delta, at least 0, which enlarges the other by delta and multiplies both terms by exp(delta / B),
-      bounded inside the enlarged other by the force at d = 0.
+    - d is the centre distance minus delta, at least 0, where delta is the pair's contact distance (the sum of the two body radii), so d
+      is the gap between the body edges. Both terms are multiplied by exp(delta / B) relative to the centre-distance form, and the force
+      inside contact is bounded by its value at d = 0.
     - theta is wrapped to (-pi, pi]. The package takes the difference of two arctan2 angles unwrapped, so a pair whose t and e lie on
       either side of the -x axis gets a theta near 2 pi and no force."""
 
@@ -162,9 +166,9 @@ def pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float,
     """n sub-steps of SUB_DT of a pass from sample j of the passed agent's (N, 2) 10 Hz series, inside walls of half side half_side. Sub-step
     k reads the agent at sample j + k (position, and series_velocity), re-reads the turning sign (turning_sign, from sign), takes the
     walker's acceleration from the package's forces on a two-agent state (row 0 the walker, row 1 the agent): the goal force toward goal
-    at the desired speed, the sided pedestrian force from the agent and the wall force. It integrates the walker as the package's
+    at the desired speed, the sided pedestrian force from the agent (on the edge gap: delta is the pair's contact distance) and the wall force. It integrates the walker as the package's
     PedState.step does: v <- v + dt a capped at min(PASS_CAP_MULTIPLIER speed, the person speed cap), then xy <- xy + dt v. A sub-step
-    whose pedestrian force is not finite (|D| = 0 inside the enlarged agent, where B = 0) uses the goal and wall forces only. Returns the
+    whose pedestrian force is not finite (|D| = 0 with the centres inside the contact distance, where B = 0) uses the goal and wall forces only. Returns the
     (n, 2) walker positions, its velocity and the turning sign after the last sub-step, the (n,) centre distances to the agent at
     samples j + 1 .. j + n, and the number of sub-steps without the pedestrian force."""
     h = half_side
@@ -208,8 +212,8 @@ class SkillPlanner(QueryPlanner):
     """The skills mode for a planned person: a reply is one skill choice (parse), executed for one 0.4 s step at 10 Hz (positions). The
     planner is made per episode and holds the skill under way, the walker's 10 Hz velocity and heading, the options of the current
     turn (closing_text), the record of the last decision (plan_record) and the passes so far (manifest_fields). Speeds of a reply are in
-    the units, and a speed above the person speed cap is cut to it. The pass enlarges the agent being passed by delta, its body radius
-    minus a person's, since the pedestrian force treats both as points."""
+    the units, and a speed above the person speed cap is cut to it. The pass force acts on the gap between body edges: delta is the
+    pair's contact distance as scored (agents.pair_distances, the sum of the two body radii), subtracted from the centre distance."""
 
     name = "skills"
     template = system_template = followup_template = reply_template = "skills"
@@ -221,7 +225,7 @@ class SkillPlanner(QueryPlanner):
         super().__init__(exp, trip, framing, thinking)
         self.others = {REPLY_AGENTS[agent_kind(a)]: a for a in trip["tracks"] if a != trip["agent"]}  # reply agent name -> agent id
         self.names = {agent: "the robot" if agent == "robot" else person_name(i) for agent, i in self.others.items()}  # reply agent name -> its name in the prompts
-        self.current = None    # the skill under way: skill, agent, side, speed_m_s, requested_m_s, delta_m
+        self.current = None    # the skill under way: skill, agent, side, speed_m_s, requested_m_s, delta_m (the pair's contact distance)
         self.sign = 0          # the turning sign of the pass under way
         self.velocity = None   # the walker's velocity (m/s) at the end of the last sub-step, None before the first decision
         self.heading = None    # its last heading while moving (radians in the room frame)
@@ -326,7 +330,7 @@ class SkillPlanner(QueryPlanner):
         return substeps[-1:], np.array([c["requested_m_s"]])
 
     def choice(self, value: dict, scene: Scene) -> dict:
-        """A new skill choice in metres: the speed cut to the person speed cap, and for a pass the passed agent's delta."""
+        """A new skill choice in metres: the speed cut to the person speed cap, and for a pass delta_m, the pair's contact distance."""
         c = {"skill": value["skill"], "agent": None, "side": None, "speed_m_s": None, "requested_m_s": 0.0, "delta_m": None}
         if value["skill"] == "wait":
             return c
@@ -334,7 +338,7 @@ class SkillPlanner(QueryPlanner):
         c |= {"speed_m_s": min(requested, self.speed_cap), "requested_m_s": requested}
         if value["skill"] == "pass":
             c |= {"agent": value["agent"], "side": value["side"],
-                  "delta_m": body_radius(self.others[value["agent"]], scene.site) - body_radius(self.trip["agent"], scene.site)}
+                  "delta_m": pair_distances(self.trip["agent"], self.others[value["agent"]], scene.site)[0]}
         return c
 
     def motion(self, value, scene, track):

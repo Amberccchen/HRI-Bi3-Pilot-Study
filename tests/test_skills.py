@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from tests.fake_trips import SITE, person_trip
+from traj_gen.agents import body_radius, pair_distances
 from traj_gen.analysis.animate import load_episode
 from traj_gen.harness.episodes import save_trajectory
 from traj_gen.harness.presets import PRESETS
@@ -15,6 +16,7 @@ from traj_gen.observation.prompting import PromptBuilder
 from traj_gen.observation.scene import Scene, track_motion
 from traj_gen.outputs.skills import FORCE_CONFIG, Config, SidedSocialForce, SocialForce, crossing, pass_substeps, side_is_free, turning_sign, walk_substeps
 
+LAAS_SITE = {**SITE, "footprint_m": [0.668, 0.668]}  # the PR2 at LAAS
 HALF_SIDE = 2.0  # the 3.5 m room: walls 2.0 m from the centre
 N = 120  # samples of a synthetic 10 Hz series: 12 s
 
@@ -142,6 +144,31 @@ def test_a_larger_delta_keeps_a_larger_distance():
     assert closest[0] < closest[1] < closest[2]
 
 
+def closest_to_laas_robot(robot: np.ndarray, side: str, goal_y: float, steps: int, speed: float) -> tuple[float, float]:
+    """(closest centre distance, contact distance) of a person walking from WALKER up the line x = 0 to a goal at (0, goal_y) past the LAAS robot
+    with the given series."""
+    contact = pair_distances("human0", "robot", LAAS_SITE)[0]
+    assert contact == pytest.approx(body_radius("human0", LAAS_SITE) + body_radius("robot", LAAS_SITE))
+    distances = pass_substeps(WALKER, speed * D, np.array([0.0, goal_y]), speed, robot, 0, side, 0, contact, HALF_SIDE, steps)[3]
+    return float(distances.min()), contact
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("speed", [1.0, 1.25])
+def test_a_walker_passing_a_standing_laas_robot_on_its_line_stays_outside_contact(side, speed):
+    closest, contact = closest_to_laas_robot(series((0.0, 0.0), (0.0, 0.0)), side, 1.6, 60, speed)
+    print("standing LAAS robot", side, speed, "closest", closest, "contact", contact)
+    assert closest > contact
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_a_walker_overtaking_a_laas_robot_moving_away_on_its_line_stays_outside_contact(side):
+    robot = series((0.0, -0.6), (0.0, 0.3))  # moves away along the walker's line at 0.3 m/s, the walker's desired speed is 1.25 m/s
+    closest, contact = closest_to_laas_robot(robot, side, 1.8, 50, 1.25)
+    print("moving LAAS robot", side, "closest", closest, "contact", contact)
+    assert closest > contact
+
+
 def test_the_agent_is_read_from_the_series_at_each_substep():
     """Far for samples 0-2, then right ahead: sub-steps 0 and 1 (position at j, j + 1, velocity from j - 1 .. j + 2) are unchanged, the
     rest react."""
@@ -229,15 +256,18 @@ def test_a_pass_starts_from_the_velocity_the_last_skill_left():
     assert np.linalg.norm(passed[0] - walked[0]) == pytest.approx(0.40, abs=0.01)  # from rest it would be about 0.16 m
 
 
-def test_delta_is_the_passed_agents_extra_body_radius():
-    """The fake trip is at UM: robot body radius 0.165 m (half the shorter footprint side), person 0.15 m."""
+def test_delta_is_the_pairs_contact_distance():
+    """The fake trip is at UM: robot body radius 0.165 m (half the shorter footprint side), person 0.15 m. The walker is a person, so delta is
+    0.30 m for the other person and 0.315 m for the UM robot, and it is the contact distance the scoring uses (agents.pair_distances). With the
+    LAAS robot (footprint 0.668 m, body radius 0.334 m) it is 0.484 m."""
     planner, trip, track, start = skill_setup()
     scene = scene_at(trip, track, start)
     decide(planner, scene, {"skill": "pass", "agent": "person", "side": "behind", "speed": 1.0})
-    assert planner.record["delta_m"] == pytest.approx(0.0)
+    assert planner.record["delta_m"] == pytest.approx(pair_distances(trip["agent"], "human0", SITE)[0]) == pytest.approx(0.30)
     decide(planner, scene, {"skill": "pass", "agent": "robot", "side": "behind", "speed": 1.0})
-    assert planner.record["delta_m"] == pytest.approx(0.015)
+    assert planner.record["delta_m"] == pytest.approx(pair_distances(trip["agent"], "robot", SITE)[0]) == pytest.approx(0.315)
     assert planner.manifest_fields()["decisions"] == 2 and len(planner.passes) == 2 and planner.passes[-1]["closest_m"] > 0
+    assert pair_distances(trip["agent"], "robot", LAAS_SITE)[0] == pytest.approx(0.484)
 
 
 @pytest.mark.parametrize("reply", ["no json", '["walk"]', '{"skill": "run", "speed": 1}', '{"skill": "walk"}', '{"skill": "walk", "speed": 0}',
@@ -309,13 +339,13 @@ def test_gif_labels_each_frame_with_the_skill_that_moved_the_walker_there(tmp_pa
     assert load_episode(tmp_path, {trip["id"]: trip}, {trip["site"]: SITE})["skills"] is None
 
 
-def test_a_pass_started_inside_the_enlarged_robot_stays_finite():
-    """The LAAS robot (delta 0.184 m) standing 0.25 m ahead of a walker that walked into it, and the degenerate |D| = 0 case: the walker
-    moving straight away from it at 1 / lambda = 0.5 m/s, inside the enlarged robot."""
+def test_a_pass_started_inside_the_contact_distance_stays_finite():
+    """The LAAS robot (delta 0.484 m, the contact distance with a person) standing 0.25 m ahead of a walker that walked into it, and the degenerate |D| = 0 case: the walker
+    moving straight away from it at 1 / lambda = 0.5 m/s, inside the contact distance."""
     robot = series((0.0, 0.25), (0.0, 0.0), 10)
-    positions, v, _, distances, nonfinite = pass_substeps(np.zeros(2), np.array([0.0, 1.0]), np.array([0.0, 1.6]), 1.0, robot, 0, "left", 0, 0.184,
+    positions, v, _, distances, nonfinite = pass_substeps(np.zeros(2), np.array([0.0, 1.0]), np.array([0.0, 1.6]), 1.0, robot, 0, "left", 0, 0.484,
                                                           HALF_SIDE, 6)
     assert np.isfinite(positions).all() and np.isfinite(v).all() and nonfinite == 0 and distances[-1] > 0.25
     positions, v, _, _, nonfinite = pass_substeps(np.zeros(2), np.array([0.0, -0.5]), np.array([0.0, -1.6]), 0.5, series((0.0, 0.1), (0.0, 0.0), 10),
-                                                  0, "left", 0, 0.184, HALF_SIDE, 1)
+                                                  0, "left", 0, 0.484, HALF_SIDE, 1)
     assert np.isfinite(positions).all() and np.isfinite(v).all() and nonfinite == 1
