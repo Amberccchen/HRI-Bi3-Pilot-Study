@@ -61,12 +61,17 @@ SUB_DT = 1 / INPUT_HZ  # s per sub-step of a skill. SCORED_STEP sub-steps make o
 CROSSING_MIN_SPEED_M_S = 0.15     # an agent at least this fast can be crossed in front of or behind
 CROSSING_ANGLES_DEG = (45.0, 135.0)  # ... when its direction of travel is within this range of the walker's direction to its goal
 PASS_CAP_MULTIPLIER = 1.3  # the walker's speed in a pass is capped at this times the chosen speed (the package's max_speed_multiplier)
-# Velocity obstacle pass. All values provisional: the coordinator sets the final ones from a literature lookup.
-VO_HORIZON_S = 2.0  # a velocity is clear when no other agent is reached within this time (provisional)
-VO_MARGIN_M = {"robot": 0.2, "human": 0.2}  # edge-to-edge margin added to the contact distance, by the other agent's kind (provisional)
-VO_PENALTY_WEIGHT = 1.0  # s * m/s: weight of 1 / time to collision against the distance to the preferred velocity (provisional)
-VO_SPEEDS = 11    # speeds of the candidate grid, evenly from cap / VO_SPEEDS to the cap (provisional)
-VO_HEADINGS = 72  # headings of the candidate grid, evenly spaced over the circle (provisional)
+# Velocity obstacle pass.
+# Time horizon: a convention, not a measurement. The RVO2 library examples use 5 s (Blocks, Roadmap) and 10 s (Circle) (github.com/snape/RVO2 examples).
+VO_HORIZON_S = 5.0
+# Edge-to-edge margin added to the contact distance, by the other agent's kind. A convention within the 0.2 to 0.4 m lateral distances tested by
+# Pacchierotti, Christensen and Jensfelt 2006 (RO-MAN, "Evaluation of passing distance for social robots") and above the 0.2 m discomfort distance of
+# Chen, Liu, Kreiss and Alahi 2019 (ICRA, CrowdNav). Not a measured pedestrian gap.
+VO_MARGIN_M = {"robot": 0.3, "human": 0.3}
+# s * m/s. van den Berg, Lin and Manocha 2008 give the penalty form w / tc + |v_pref - v| but no value for w.
+VO_PENALTY_WEIGHT = 1.0
+VO_SPEEDS = 11    # speeds of the candidate grid, evenly from cap / VO_SPEEDS to the cap
+VO_HEADINGS = 72  # headings of the candidate grid, evenly spaced over the circle
 # Social-force pass (kept for comparison on this branch, not used by SkillPlanner): force parameters. Goal force and pedestrian force: the package's DefaultConfig (the configuration its Simulator runs). Wall force: the
 # fallbacks of ObstacleForce._get_force, since DefaultConfig's (factor 10, threshold 3.0 m) push harder than the goal force at every
 # station's standing point. Keyed by the forces' snake-case class names, as Force.init looks them up.
@@ -234,8 +239,9 @@ def vo_pass_substeps(xy: np.ndarray, goal: np.ndarray, speed: float, others: lis
     """n sub-steps of SUB_DT of a pass with a velocity obstacle and sampled velocity selection. The velocity obstacle: Fiorini and Shiller 1998,
     "Motion planning in dynamic environments using velocity obstacles", Int. J. Robotics Research 17(7):760. Sampled selection with a
     time-to-collision penalty: van den Berg, Lin and Manocha 2008, "Reciprocal velocity obstacles for real-time multi-agent navigation",
-    ICRA (the plain obstacle, since the other agents replay their series and do not react). The passing side, imposed by excluding the
-    velocities that pass on the other side: in the spirit of HRVO, Snape, van den Berg, Guy and Manocha 2011, IEEE Trans. Robotics 27(4):696.
+    ICRA (the plain obstacle, since the other agents replay their series and do not react). The passing side is imposed by excluding the
+    closing velocities that pass on the other side, an adjustment modelled on the enlargement of the cone on the unwanted side in HRVO, Snape,
+    van den Berg, Guy and Manocha 2011, IEEE Trans. Robotics 27(4):696. No published method imposes a side against a non-reacting agent.
 
     others are the (N, 2) 10 Hz series of both other agents, radii their contact distance plus VO_MARGIN_M, passed the index of the named
     one, read at sample j + k in sub-step k (position, and series_velocity). Per sub-step the candidates are the preferred velocity (speed
