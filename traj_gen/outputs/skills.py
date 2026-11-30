@@ -6,9 +6,10 @@
 - wait: slow to a stop and stand.
 - continue: keep the current skill with its agent, side and speed.
 
-The pass picks, at every 0.1 s sub-step, the velocity closest to the preferred velocity (straight to the goal at the chosen speed) among
-candidates sampled from the admissible set around the walker's current velocity (a change of at most VO_MAX_ACCEL_M_S2 * SUB_DT) that keep
-every other agent's velocity obstacle clear for VO_HORIZON_S, and, for the named agent, that pass on the chosen side. Inside a 0.4 s decision the other agents are read from the trip's 10 Hz input series at every sub-step (position,
+The pass picks, at every 0.1 s sub-step, the velocity closest to the preferred velocity (straight to the goal at the chosen speed, slowing
+to stop at it) among candidates sampled from the admissible set around the walker's current velocity (a change of at most
+VO_MAX_ACCEL_M_S2 * SUB_DT) that keep every other agent's velocity obstacle clear for VO_HORIZON_S, and, for the named agent, that keep it
+on the chosen side. Inside a 0.4 s decision the other agents are read from the trip's 10 Hz input series at every sub-step (position,
 and velocity as the observation defines it), never from their future in the text. The walker's 10 Hz velocity carries over from one
 decision to the next, and it is the walker's velocity at the end of the last sub-step. Every skill changes that velocity by at most
 VO_MAX_ACCEL_M_S2 * SUB_DT per sub-step, so a switch between skills turns and changes speed smoothly.
@@ -71,9 +72,9 @@ VO_HORIZON_S = 5.0
 VO_MARGIN_M = {"robot": 0.3, "human": 0.3}
 # s * m/s. van den Berg, Lin and Manocha 2008 give the penalty form w / tc + |v_pref - v| but no value for w.
 VO_PENALTY_WEIGHT = 1.0
-# The penalty is infinite for a candidate that closes on an agent whose radius the walker is already inside (time to collision 0), and the
-# source does not rank such candidates. Adjustment: they rank after every other candidate, by their speed toward that agent's centre.
-VO_INSIDE_PENALTY = 1e9
+# The penalty is infinite for a candidate that closes on an agent whose inflated radius the walker is already inside (time to collision 0),
+# and the source does not rank such candidates. Adjustment: vo_select ranks them after every other candidate by the same penalty form
+# against the contact radius, and those already inside the contact radius last, by their speed toward the agent's centre.
 # Maximum acceleration (m/s^2) of the walker in a pass, the bound of the admissible set of van den Berg, Lin and Manocha 2008 (Sec. IV-B):
 # AV(v) = {v' : |v'| < v_max and |v' - v| < a_max dt}, with v the walker's current velocity and dt = SUB_DT. The value is a convention, not a
 # measured limit for passing: above the mean start-up acceleration of pedestrians at signal-controlled crosswalks, 0.14 g (about 1.4 m/s^2)
@@ -264,111 +265,162 @@ def grid_velocities(v_pref: np.ndarray, cap: float) -> np.ndarray:
     return np.vstack([v_pref, np.zeros(2), grid])
 
 
+def stopping_speed(distance: float) -> float:
+    """The largest speed s from which the walker, after one sub-step at s, can still stop within distance at VO_MAX_ACCEL_M_S2:
+    s SUB_DT + s^2 / (2 VO_MAX_ACCEL_M_S2) <= distance (the stopping condition of can_stop_inside, applied to the goal)."""
+    a_dt = VO_MAX_ACCEL_M_S2 * SUB_DT
+    return float(-a_dt + np.sqrt(a_dt ** 2 + 2 * VO_MAX_ACCEL_M_S2 * distance))
+
+
+def preferred_velocity(xy: np.ndarray, goal: np.ndarray, speed: float) -> np.ndarray:
+    """The preferred velocity of walk and pass: toward the goal at speed, capped at the stopping_speed of the distance left so the walker
+    slows to stop at the goal (s SUB_DT <= distance, so it never steps past it). Zero at the goal."""
+    step = goal - xy
+    distance = float(np.linalg.norm(step))
+    return min(speed, stopping_speed(distance)) * unit(step) if distance > 0 else np.zeros(2)
+
+
+def stays_inside(xy: np.ndarray, velocities: np.ndarray, limit: float) -> np.ndarray:
+    """(M, 2) per axis: whether xy + SUB_DT v stays in |x_i| <= limit, or, on an axis where the walker is already beyond the limit, whether
+    it does not increase |x_i|."""
+    nxt = np.abs(xy + SUB_DT * velocities)
+    return np.where(np.abs(xy) > limit + 1e-12, nxt <= np.abs(xy) + 1e-12, nxt <= limit + 1e-12)
+
+
 def can_stop_inside(xy: np.ndarray, candidates: np.ndarray, limit: float) -> np.ndarray:
-    """(M,) whether xy + SUB_DT v stays inside the square |x|, |y| <= limit and, along each axis, the walker can still stop before that
-    wall at VO_MAX_ACCEL_M_S2 (v_i^2 / (2 a_max) <= the distance left): the admissible velocities of the dynamic window approach, Fox,
-    Burgard and Thrun 1997, "The dynamic window approach to collision avoidance", IEEE Robotics and Automation Magazine 4(1):23."""
+    """(M,) whether each candidate keeps the walker inside the square |x|, |y| <= limit. On an axis where the walker is inside, xy_i +
+    SUB_DT v_i stays inside and the walker can still stop before the wall it moves toward (v_i^2 / (2 a_axis) <= the distance left): the
+    admissible velocities of the dynamic window approach, Fox, Burgard and Thrun 1997, "The dynamic window approach to collision
+    avoidance", IEEE Robotics and Automation Magazine 4(1):23. Two adjustments:
+    - a_axis = VO_MAX_ACCEL_M_S2 / sqrt(2): the acceleration bound is on the norm, and braking at a_axis on both axes at once stays within
+      it, so a diagonal approach to a corner can still stop before both walls.
+    - on an axis where the walker is already beyond the limit (it started there), a candidate is allowed when it does not increase
+      |x_i| (stays_inside), with no stopping condition on that axis."""
     nxt = xy + SUB_DT * candidates
     left = limit - np.sign(candidates) * nxt  # distance to the wall each axis moves toward (limit - |x_i| for v_i = 0 is not used)
-    braking = candidates ** 2 / (2 * VO_MAX_ACCEL_M_S2)
-    return ((np.abs(nxt) <= limit + 1e-12) & ((candidates == 0) | (braking <= left + 1e-12))).all(axis=1)
+    braking = candidates ** 2 / (2 * VO_MAX_ACCEL_M_S2 / np.sqrt(2))
+    stoppable = (candidates == 0) | (braking <= left + 1e-12) | (np.abs(xy) > limit + 1e-12)
+    return (stays_inside(xy, candidates, limit) & stoppable).all(axis=1)
 
 
-def vo_assess(candidates: np.ndarray, xy: np.ndarray, agents: list[tuple[np.ndarray, np.ndarray]], radii: list[float], passed: int, side: str,
-              sign: int, v_pref: np.ndarray, goal: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """For (M, 2) candidates and the other agents' (position, velocity): the (A, M) times to collision with each radius, the (A, M) speeds
-    toward each agent's centre (positive when closing), and for the passed agent the (M,) side-allowed mask, the (M,) left / right sign
-    of the closest approach and the (M,) closing mask (the rules in vo_pass_substeps)."""
-    ttc, approach = np.empty((len(agents), len(candidates))), np.empty((len(agents), len(candidates)))
-    for a, ((p_a, v_a), radius) in enumerate(zip(agents, radii)):
+def vo_assess(candidates: np.ndarray, xy: np.ndarray, agents: list[tuple[np.ndarray, np.ndarray]], radii: list[float], contacts: list[float],
+              passed: int, side: str, sign: int, v_pref: np.ndarray, goal: np.ndarray,
+              d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """For (M, 2) candidates and the other agents' (position, velocity): the (A, M) times to collision with each inflated radius (radii)
+    and with each contact radius (contacts), the (A, M) speeds toward each agent's centre (positive when closing), and for the passed
+    agent the (M,) side-allowed mask, the (M,) left / right sign of the closest approach judged along the unit vector d, and the (M,)
+    closing mask (the rules in vo_pass_substeps)."""
+    ttc, ttc_contact, approach = (np.empty((len(agents), len(candidates))) for _ in range(3))
+    for a, ((p_a, v_a), radius, contact) in enumerate(zip(agents, radii, contacts)):
         p, w = xy - p_a, candidates - v_a
-        ttc[a] = time_to_collision(p, w, radius)
+        ttc[a], ttc_contact[a] = time_to_collision(p, w, radius), time_to_collision(p, w, contact)
         approach[a] = -(w @ p) / max(float(np.linalg.norm(p)), 1e-12)
         if a != passed:
             continue
-        closing = w @ p < 0
+        closing = w @ p < 0  # implies |w| > 0
         ww = np.einsum("ij,ij->i", w, w)
-        q = p - (np.where(ww > 0, w @ p / np.where(ww > 0, ww, 1.0), 0.0))[:, None] * w
-        lr = np.sign(-(w[:, 0] * q[:, 1] - w[:, 1] * q[:, 0]))  # sign of cross(w, -q): +1 the agent is on the walker's left, -1 right
+        t_star = np.where(closing, -(w @ p) / np.where(closing, ww, 1.0), 0.0)  # time of closest approach, max(0, -p . w / |w|^2)
+        q = p + t_star[:, None] * w
+        lr = np.sign(q[:, 0] * d[1] - q[:, 1] * d[0])  # sign of cross(d, -q): +1 the agent is on the walker's left along d, -1 right
         if side in ("in front", "behind") and np.linalg.norm(v_a) >= CROSSING_MIN_SPEED_M_S:
-            ok = np.sign(q @ v_a) == (1 if side == "in front" else -1)
+            ahead = np.sign(q @ v_a)
+            ok = (ahead == (1 if side == "in front" else -1)) | (~closing & (ahead == 0))
         else:
             want = sign if side in ("left", "right") else turning_sign(side, xy, v_pref, goal, p_a, v_a, sign)
-            ok = (lr == want) if want else np.ones(len(candidates), bool)
-        side_ok, side_lr, side_closing = ~closing | ok, lr, closing
-    return ttc, approach, side_ok, side_lr, side_closing
+            ok = ((lr == want) | (~closing & (lr == 0))) if want else np.ones(len(candidates), bool)
+        if float((p_a - xy) @ d) <= 0:  # the walker is already past the agent along d
+            ok = np.ones(len(candidates), bool)
+        side_ok, side_lr, side_closing = ok, lr, closing
+    return ttc, ttc_contact, approach, side_ok, side_lr, side_closing
 
 
-def vo_select(candidates: np.ndarray, v_pref: np.ndarray, ttc: np.ndarray, approach: np.ndarray, allowed: np.ndarray) -> int | None:
-    """The index of the allowed candidate closest to v_pref among those whose time to collision exceeds VO_HORIZON_S for every agent, or,
-    without one, of the allowed candidate minimising VO_PENALTY_WEIGHT / (the smallest time to collision) + the distance to v_pref, a
-    candidate closing on an agent whose radius the walker is already in ranking after all others by its speed toward that agent's
-    centre (VO_INSIDE_PENALTY). None when nothing is allowed."""
+def vo_select(candidates: np.ndarray, target: np.ndarray, ttc: np.ndarray, ttc_contact: np.ndarray, approach: np.ndarray,
+              allowed: np.ndarray) -> int | None:
+    """The index of the allowed candidate closest to target (the preferred velocity, or the side fallback's target in vo_pass_substeps)
+    among those whose time to collision with every inflated radius exceeds VO_HORIZON_S. Without one, the allowed candidate ranked first
+    by tier, then by its key within the tier:
+    1. a candidate that closes on no agent whose inflated radius the walker is already inside: VO_PENALTY_WEIGHT / (the smallest time
+       to collision with the inflated radii) + |target - v|, the penalty of van den Berg, Lin and Manocha 2008.
+    2. a candidate that closes on an agent whose inflated radius the walker is inside, but not inside its contact radius: the same form
+       with that agent's time to collision with its contact radius in place of the inflated one (adjustment: the source's penalty is
+       infinite there and does not rank these candidates).
+    3. a candidate that closes on an agent whose contact radius the walker is already inside: by its largest speed toward such an
+       agent's centre (adjustment).
+    None when nothing is allowed."""
     if not allowed.any():
         return None
-    gap = np.linalg.norm(candidates - v_pref, axis=1)
-    min_ttc = ttc.min(axis=0)
-    clear = allowed & (min_ttc > VO_HORIZON_S)
+    gap = np.linalg.norm(candidates - target, axis=1)
+    clear = allowed & (ttc.min(axis=0) > VO_HORIZON_S)
     if clear.any():
         return int(np.argmin(np.where(clear, gap, np.inf)))
+    inside = ttc == 0  # (A, M): closing on an agent whose inflated radius the walker is inside
+    effective = np.where(inside, ttc_contact, ttc).min(axis=0)  # 0 only for a candidate closing inside a contact radius
     with np.errstate(divide="ignore"):
-        penalty = VO_PENALTY_WEIGHT * np.where(np.isinf(min_ttc), 0.0, 1.0 / min_ttc) + gap
-    closing_in = np.where(ttc == 0, approach, -np.inf).max(axis=0)
-    penalty = np.where(min_ttc > 0, penalty, VO_INSIDE_PENALTY + closing_in)
-    return int(np.argmin(np.where(allowed, penalty, np.inf)))
+        penalty = VO_PENALTY_WEIGHT * np.where(np.isinf(effective), 0.0, 1.0 / effective) + gap
+    in_contact = effective == 0
+    tier = np.where(in_contact, 2, inside.any(axis=0).astype(int))
+    key = np.where(in_contact, np.where(ttc_contact == 0, approach, -np.inf).max(axis=0), penalty)
+    order = np.lexsort((key, tier))
+    return int(order[allowed[order]][0])
 
 
-def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float, others: list[np.ndarray], radii: list[float], passed: int,
-                     j: int, side: str, sign: int, half_side: float, n: int) -> tuple[np.ndarray, np.ndarray, int, np.ndarray, int]:
+def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float, others: list[np.ndarray], radii: list[float],
+                     contacts: list[float], passed: int, j: int, side: str, sign: int, half_side: float,
+                     n: int) -> tuple[np.ndarray, np.ndarray, int, np.ndarray, int]:
     """n sub-steps of SUB_DT of a pass with a velocity obstacle and sampled velocity selection. The velocity obstacle: Fiorini and Shiller 1998,
     "Motion planning in dynamic environments using velocity obstacles", Int. J. Robotics Research 17(7):760. Sampled selection with a
     time-to-collision penalty over the admissible set of velocities reachable under a maximum acceleration: van den Berg, Lin and Manocha
     2008, "Reciprocal velocity obstacles for real-time multi-agent navigation", ICRA (the plain obstacle, since the other agents replay their
-    series and do not react). The passing side is imposed by excluding the closing velocities that pass on the other side, an adjustment
+    series and do not react). The passing side is imposed by excluding the velocities that pass on the other side, an adjustment
     modelled on the enlargement of the cone on the unwanted side in HRVO, Snape, van den Berg, Guy and Manocha 2011, IEEE Trans. Robotics
     27(4):696. No published method imposes a side against a non-reacting agent.
 
-    others are the (N, 2) 10 Hz series of both other agents, radii their contact distance plus VO_MARGIN_M, passed the index of the named
-    one, read at sample j + k in sub-step k (position, and series_velocity), v the walker's velocity before the first sub-step. Per sub-step
-    the candidates are sampled from the admissible set around the current velocity (candidate_velocities: a change of at most
-    VO_MAX_ACCEL_M_S2 * SUB_DT, the speed capped at min(PASS_CAP_MULTIPLIER speed, the person speed cap)), with the preferred velocity speed
-    toward the goal, or the velocity that reaches it in one sub-step when it is nearer. Walls: a candidate is allowed only when the walker
-    stays inside the room square shrunk by the body radius and can still stop before the wall (can_stop_inside). Side: for the passed
-    agent a candidate is excluded when it closes on it (w . p < 0, w = v - v_agent, p = xy - agent) on the wrong side. The side of a closing
-    candidate comes from the closest-approach offset q = p - (p . w / |w|^2) w: the agent is on the walker's left when cross(w, -q) > 0, and
-    the walker passes in front of the agent when q . v_agent > 0. "left" / "right" keep sign at +1 / -1. "in front" / "behind" use the in
-    front / behind rule while the agent moves at CROSSING_MIN_SPEED_M_S or more, and store the left / right sign of the chosen velocity when
-    it closes. Below that speed they keep the stored sign (turning_sign for the first value, and no constraint while it is 0). Selection:
-    vo_select over the candidates that keep the walls and the side. When none keeps the side, the walker steers toward the side: vo_select
-    over the unbounded velocities (grid_velocities) that keep the side and the room gives a target, and the wall-keeping candidate closest
-    to it is taken (an adjustment of the side rule to the bound). With no such target the side is dropped, and with no wall-keeping
-    candidate the one that overshoots the walls least is taken. Returns the (n, 2) walker positions, its velocity and the side sign after
-    the last sub-step, the (n,) centre distances to the passed agent at samples j + 1 .. j + n, and 0 (the count of sub-steps without a
-    finite force, kept for the social-force pass's return shape)."""
+    others are the (N, 2) 10 Hz series of both other agents, contacts their contact distances, radii those plus VO_MARGIN_M (the inflated
+    radii), passed the index of the named one, read at sample j + k in sub-step k (position, and series_velocity), v the walker's velocity
+    before the first sub-step. Per sub-step the candidates are sampled from the admissible set around the current velocity
+    (candidate_velocities: a change of at most VO_MAX_ACCEL_M_S2 * SUB_DT, the speed capped at min(PASS_CAP_MULTIPLIER speed, the person
+    speed cap)), with the preferred velocity of preferred_velocity (speed toward the goal, slowing to stop at it, as walk does). Walls: a
+    candidate is allowed only when the walker stays inside the room square shrunk by the body radius and can still stop before the wall
+    (can_stop_inside). Side: for the passed agent every candidate is judged by its closest-approach offset q = p + t* w, with w = v -
+    v_agent, p = xy - agent and t* = max(0, -p . w / |w|^2), so a candidate that does not close (w . p >= 0) has q = p, the agent's side
+    now. The agent is on the walker's left when cross(d, -q) > 0, with d the walker's unit direction to its goal (its velocity's direction
+    at the goal), and the walker passes in front of the agent when q . v_agent > 0. A candidate is excluded when it puts the agent on the
+    wrong side, except that a non-closing candidate with q exactly on the line of d (or across the agent's line of travel) is not, and no
+    candidate is excluded while the walker is past the agent along d ((agent - xy) . d <= 0, which includes an agent coming from behind
+    until it draws level). "left" / "right" keep sign at +1 / -1.
+    "in front" / "behind" use the in front / behind rule while the agent moves at CROSSING_MIN_SPEED_M_S or more, and store the left /
+    right sign of the chosen velocity when it closes. Below that speed they keep the stored sign (turning_sign for the first value, and no
+    constraint while it is 0). Selection: vo_select over the candidates that keep the walls and the side. When none keeps the side, the
+    walker steers toward the side: vo_select over the unbounded velocities (grid_velocities) that keep the side and the room gives a target,
+    and vo_select over the wall-keeping candidates with that target in place of the preferred velocity is taken (an adjustment of the side
+    rule to the bound). With no such target the side is dropped, and with no wall-keeping candidate the one that overshoots the walls least
+    is taken. Returns the (n, 2) walker positions, its velocity and the side sign after the last sub-step, the (n,) centre distances to the
+    passed agent at samples j + 1 .. j + n, and 0 (the count of sub-steps without a finite force, kept for the social-force pass's return
+    shape)."""
     limit = half_side - PERSON_BODY_RADIUS_M
     cap = min(PASS_CAP_MULTIPLIER * speed, SPEED_CAP_M_S["human"])
     if side in ("left", "right"):
         sign = 1 if side == "left" else -1
     positions, distances, v = [], [], np.asarray(v, float)
     for k in range(n):
-        step = goal - xy
-        v_pref = step / SUB_DT if np.linalg.norm(step) < speed * SUB_DT else speed * unit(step)
+        v_pref = preferred_velocity(xy, goal, speed)
+        d = unit(goal - xy)
+        if not d.any():  # at the goal: judge the side along the walker's velocity
+            d = unit(v)
         agents = [(series_a[j + k], series_velocity(series_a, j + k)) for series_a in others]
         candidates = candidate_velocities(v, v_pref, cap)
-        ttc, approach, side_ok, side_lr, side_closing = vo_assess(candidates, xy, agents, radii, passed, side, sign, v_pref, goal)
+        ttc, ttc_contact, approach, side_ok, side_lr, side_closing = vo_assess(candidates, xy, agents, radii, contacts, passed, side, sign,
+                                                                                v_pref, goal, d)
         walls_ok = can_stop_inside(xy, candidates, limit)
-        index = vo_select(candidates, v_pref, ttc, approach, side_ok & walls_ok)
+        index = vo_select(candidates, v_pref, ttc, ttc_contact, approach, side_ok & walls_ok)
         if index is None and walls_ok.any():
             grid = grid_velocities(v_pref, cap)
-            g_ttc, g_approach, g_side, _, _ = vo_assess(grid, xy, agents, radii, passed, side, sign, v_pref, goal)
-            target = vo_select(grid, v_pref, g_ttc, g_approach, g_side & (np.abs(xy + SUB_DT * grid).max(axis=1) <= limit))
-            if target is not None:
-                index = int(np.argmin(np.where(walls_ok, np.linalg.norm(candidates - grid[target], axis=1), np.inf)))
-            else:
-                index = vo_select(candidates, v_pref, ttc, approach, walls_ok)
+            g_ttc, g_contact, g_approach, g_side, _, _ = vo_assess(grid, xy, agents, radii, contacts, passed, side, sign, v_pref, goal, d)
+            target = vo_select(grid, v_pref, g_ttc, g_contact, g_approach, g_side & stays_inside(xy, grid, limit).all(axis=1))
+            index = vo_select(candidates, v_pref if target is None else grid[target], ttc, ttc_contact, approach, walls_ok)
         if index is None:
             overshoot = np.abs(xy + SUB_DT * candidates).max(axis=1)
-            index = vo_select(candidates, v_pref, ttc, approach, overshoot <= overshoot.min() + 1e-12)
+            index = vo_select(candidates, v_pref, ttc, ttc_contact, approach, overshoot <= overshoot.min() + 1e-12)
         v = candidates[index]
         if side in ("in front", "behind") and side_closing[index] and side_lr[index] != 0:
             sign = int(side_lr[index])
@@ -388,19 +440,12 @@ def bounded_toward(v: np.ndarray, target: np.ndarray) -> np.ndarray:
 
 def walk_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float, n: int) -> tuple[np.ndarray, np.ndarray]:
     """n sub-steps of SUB_DT of a walk toward goal at speed, ignoring the other agents, from the walker's velocity v: each sub-step takes the
-    velocity of the admissible set closest to the preferred velocity (speed toward the goal, or the velocity that reaches it in one
-    sub-step when it is nearer), as the pass's selection does with no agent to avoid, so a switch into walk turns and changes speed at
-    most at VO_MAX_ACCEL_M_S2. Near the goal the preferred speed is also capped at the largest speed s from which the walker, after this
-    sub-step, can still stop before the goal (s SUB_DT + s^2 / (2 VO_MAX_ACCEL_M_S2) <= d, d the distance left: the stopping condition of
-    can_stop_inside). Returns the (n, 2) positions and the final velocity."""
+    velocity of the admissible set closest to the preferred velocity (preferred_velocity: speed toward the goal, slowing to stop at it), as
+    the pass's selection does with no agent to avoid, so a switch into walk turns and changes speed at most at VO_MAX_ACCEL_M_S2. Returns
+    the (n, 2) positions and the final velocity."""
     positions, v = [], np.asarray(v, float)
     for _ in range(n):
-        step = goal - xy
-        d = float(np.linalg.norm(step))
-        a_dt = VO_MAX_ACCEL_M_S2 * SUB_DT
-        stoppable = -a_dt + np.sqrt(a_dt ** 2 + 2 * VO_MAX_ACCEL_M_S2 * d)
-        v_pref = min(speed, stoppable) * unit(step) if d > 0 else np.zeros(2)
-        v = bounded_toward(v, v_pref)
+        v = bounded_toward(v, preferred_velocity(xy, goal, speed))
         xy = xy + SUB_DT * v
         positions.append(xy)
     return np.array(positions), v
@@ -526,11 +571,12 @@ class SkillPlanner(QueryPlanner):
             ids = list(self.others.values())
             series = [np.asarray(self.trip["input_tracks_10hz"]["tracks"][a], float)[:, :2] for a in ids]
             margins = [VO_MARGIN_M[agent_kind(a)] for a in ids]
-            radii = [pair_distances(self.trip["agent"], a, scene.site)[0] + m for a, m in zip(ids, margins)]
+            contacts = [pair_distances(self.trip["agent"], a, scene.site)[0] for a in ids]
+            radii = [contact + m for contact, m in zip(contacts, margins)]
             passed = ids.index(self.others[c["agent"]])
-            substeps, self.velocity, self.sign, distances, nonfinite = vo_pass_substeps(xy, self.velocity, goal, c["speed_m_s"], series, radii, passed,
-                                                                                        j, c["side"], self.sign, room_half_side(scene.site, "human"),
-                                                                                        SCORED_STEP)
+            substeps, self.velocity, self.sign, distances, nonfinite = vo_pass_substeps(xy, self.velocity, goal, c["speed_m_s"], series, radii, contacts,
+                                                                                        passed, j, c["side"], self.sign,
+                                                                                        room_half_side(scene.site, "human"), SCORED_STEP)
             if value["skill"] == "pass":
                 self.passes.append({"start_s": scene.time_s, "agent": c["agent"], "side": c["side"], "delta_m": c["delta_m"],
                                     "margin_m": margins[passed], "closest_m": np.inf})

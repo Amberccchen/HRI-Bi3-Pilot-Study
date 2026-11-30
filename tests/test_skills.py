@@ -15,7 +15,7 @@ from traj_gen.harness.presets import PRESETS
 from traj_gen.observation.prompting import PromptBuilder
 from traj_gen.observation.scene import Scene, track_motion
 from traj_gen.outputs.skills import (FORCE_CONFIG, SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, Config, SidedSocialForce, SocialForce, candidate_velocities, crossing,
-                                     pass_substeps, side_is_free, turning_sign, vo_pass_substeps, wait_substeps, walk_substeps)
+                                     pass_substeps, side_is_free, turning_sign, vo_assess, vo_pass_substeps, wait_substeps, walk_substeps)
 
 LAAS_SITE = {**SITE, "footprint_m": [0.668, 0.668]}  # the PR2 at LAAS
 HALF_SIDE = 2.0  # the 3.5 m room: walls 2.0 m from the centre
@@ -177,10 +177,11 @@ def vo_run(others, kinds, side, passed=0, speed=1.0, goal=GOAL, start=WALKER, st
     """The vo_pass_substeps of a person from start to goal past the series others (kinds: "robot" or "human", radii as SkillPlanner builds them),
     starting at v0 (default: speed toward the goal): (positions, distances to the passed agent, contact distance of the passed agent, final sign)."""
     ids = {"robot": "robot", "human": "human1"}
-    radii = [pair_distances("human0", ids[k], site)[0] + VO_MARGIN_M[k] for k in kinds]
+    contacts = [pair_distances("human0", ids[k], site)[0] for k in kinds]
+    radii = [contact + VO_MARGIN_M[k] for contact, k in zip(contacts, kinds)]
     start, goal = np.array(start, float), np.array(goal, float)
     v0 = speed * (goal - start) / np.linalg.norm(goal - start) if v0 is None else np.array(v0, float)
-    positions, _, sign, distances, _ = vo_pass_substeps(start, v0, goal, speed, others, radii, passed, 0, side, sign, HALF_SIDE, steps)
+    positions, _, sign, distances, _ = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, passed, 0, side, sign, HALF_SIDE, steps)
     return positions, distances, pair_distances("human0", ids[kinds[passed]], site)[0], sign
 
 
@@ -324,6 +325,109 @@ def test_a_switch_into_walk_or_wait_changes_the_velocity_at_most_by_the_bound():
     np.testing.assert_allclose(v_walk, to_goal / np.linalg.norm(to_goal), atol=1e-9)  # heading at the goal at its speed after the turn
     waited, v_wait = wait_substeps(np.array([0.0, -1.5]), v0, 10)
     assert np.linalg.norm(v_wait) == 0.0 and np.allclose(waited[-1], waited[-2])  # stopped after 6 sub-steps, then stands
+
+
+# Review findings on the velocity obstacle pass
+
+
+@pytest.mark.parametrize("start_y, robot_x, side, v0", [(-0.9, -0.3, "right", 1.2), (-1.1, -0.3, "right", 1.3), (-0.9, -0.3, "right", 1.3),
+                                                        (-0.9, -0.15, "right", 1.3), (-0.9, 0.3, "left", 1.3), (-0.9, 0.15, "left", 1.3)])
+def test_vo_walker_does_not_sidestep_to_the_wrong_side_of_a_standing_robot(start_y, robot_x, side, v0):
+    """A walker close behind a standing robot that sits just off its line on the unchosen side (robot at (-0.3, 0), walker at (0, -0.9)
+    moving (0, 1.2), side "right": the robot must end on the walker's right, so the walker passes left of it). Before the fix, velocities
+    that did not close on the robot were never judged by side, so the walker sidestepped right and walked past with the robot on its left.
+    Checks the robot is on the chosen side along d at the closest approach, and no contact."""
+    robot = series((robot_x, 0.0), (0.0, 0.0))
+    positions, distances, contact, _ = vo_run([robot], ["robot"], side, start=(0.0, start_y), v0=(0.0, v0), speed=1.0, steps=50, site=SITE)
+    k = closest_index(distances)
+    print("VO wrong-side sidestep", start_y, robot_x, side, v0, "closest", distances.min(), "at", k, "contact", contact)
+    assert 0 < k < len(distances) - 1
+    assert np.sign(cross(D, robot[k + 1] - positions[k])) == (1 if side == "left" else -1)
+    assert distances.min() > contact
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_vo_walker_overtaken_from_behind_stays_outside_contact(side):
+    """A slow walker (0, -1.5) at 0.6 m/s overtaken from 0.8 m behind by a person at 1.4 m/s almost on its line (x = 0.05), contact 0.30 m,
+    inflated radius 0.60 m. Before the fix, inside the inflated radius the closing candidates ranked by their speed toward the person's
+    centre, so the walker accelerated straight ahead and came to 0.256 m (left). Checks the walker stays outside the contact distance
+    with either side word."""
+    person = series((0.05, -2.3), (0.0, 1.4))
+    _, distances, contact, _ = vo_run([person], ["human"], side, start=(0.0, -1.5), v0=(0.0, 0.6), speed=0.6, steps=40, site=SITE)
+    print("VO overtaken from behind", side, "closest", distances.min(), "contact", contact)
+    assert contact == pytest.approx(0.30)
+    assert distances.min() > contact
+
+
+@pytest.mark.parametrize("offset, side", [(0.3, "right"), (-0.3, "left")])
+def test_vo_side_is_judged_along_the_goal_direction_when_overtaken(offset, side):
+    """A walker at 0.6 m/s overtaken by a person at 1.4 m/s who comes from 0.8 m behind, 0.3 m to one side of the walker's line, and the side
+    that keeps the person there. Before the fix, left / right were judged against the relative velocity, which points backward when the
+    agent is faster, so the side was mirrored and the walker cut across the person's path (closest 0.017 m). Checks the person ends on
+    the chosen side along d, and the walker keeps the inflated radius."""
+    person = series((offset, -2.3), (0.0, 1.4))
+    positions, distances, contact, _ = vo_run([person], ["human"], side, start=(0.0, -1.5), v0=(0.0, 0.6), speed=0.6, steps=40, site=SITE)
+    k = int(np.flatnonzero(person[1:len(positions) + 1, 1] >= positions[:, 1] + 0.5)[0])  # the person is 0.5 m past the walker
+    print("VO overtaken, side along d", offset, side, "closest", distances.min())
+    assert np.sign(cross(D, person[k + 1] - positions[k])) == (1 if side == "left" else -1)
+    assert distances.min() >= contact + VO_MARGIN_M["human"] - 0.02
+
+
+def test_vo_side_of_a_candidate_is_judged_along_d():
+    """One candidate: the walker at the origin moving (0, 0.3) toward a goal at (0, 2), a person ahead on its right at (1, 0.2) moving
+    (-2, 1). The relative velocity (2, -0.7) points partly backward, so the closest approach puts the person on the walker's right along d
+    (cross(d, -q) < 0) and on its left along the relative velocity, which the side test used before the fix. Checks the candidate is
+    allowed for "right" and excluded for "left"."""
+    person = (np.array([1.0, 0.2]), np.array([-2.0, 1.0]))
+    candidate, d = np.array([[0.0, 0.3]]), np.array([0.0, 1.0])
+    for side, sign, allowed in (("right", -1, True), ("left", 1, False)):
+        _, _, _, ok, lr, closing = vo_assess(candidate, np.zeros(2), [person], [0.6], [0.3], 0, side, sign, candidate[0], np.array([0.0, 2.0]), d)
+        assert closing[0] and lr[0] == -1 and ok[0] == allowed
+
+
+@pytest.mark.parametrize("person_start", [(-0.6, -0.4), (-0.8, -0.6)])
+def test_vo_side_fallback_checks_collisions_with_the_other_agent(person_start):
+    """The side fallback: a walker at (0, -0.9) moving (0, 1.2) must pass left of a standing robot at (-0.3, 0) (side "right"), which no
+    admissible velocity does yet, while a person crosses from its left at 1 m/s along +x. Before the fix the fallback took the candidate
+    nearest its target with no collision check: from (-0.6, -0.4) the walker came to 0.248 m of the person (0.189 m with only that rule
+    restored on the fixed code), from (-0.8, -0.6) to 0.024 m with only that rule restored. Checks the walker stays outside the person's
+    contact distance (0.30 m)."""
+    robot, person = series((-0.3, 0.0), (0.0, 0.0)), series(person_start, (1.0, 0.0))
+    positions, _, _, _ = vo_run([robot, person], ["robot", "human"], "right", start=(0.0, -0.9), v0=(0.0, 1.2), speed=1.2, steps=30, site=SITE)
+    to_person = np.linalg.norm(positions - person[1:31], axis=1)
+    contact_person = pair_distances("human0", "human1", SITE)[0]
+    print("VO side fallback, person closest", to_person.min(), "contact", contact_person)
+    assert to_person.min() > contact_person
+
+
+def test_vo_walker_starting_beyond_the_shrunk_room_follows_its_goal():
+    """A walker starting at x = 1.9, beyond the shrunk room's limit 1.85, moving (0, 1) toward a goal straight ahead along the wall. Before the
+    fix every candidate failed the wall test and the walker took the least-overshoot velocity, which turns it toward the room's centre
+    whatever the goal. Checks the first velocity is the preferred one, and |x| never increases."""
+    far = series((-1.8, -1.8), (0.0, 0.0))
+    positions, _, _, _ = vo_run([far], ["robot"], "left", start=(1.9, -1.5), goal=(1.9, 1.6), v0=(0.0, 1.0), steps=20)
+    np.testing.assert_allclose(positions[0], [1.9, -1.4], atol=1e-12)
+    assert (np.diff(np.abs(np.r_[1.9, positions[:, 0]])) <= 1e-12).all() and positions[-1, 1] > 0.3
+
+
+def test_vo_walker_heading_diagonally_into_a_corner_stays_inside():
+    """A walker at the centre moving (1.06, 1.06) at 1.5 m/s toward a goal beyond the shrunk room's corner. Before the fix the braking test
+    assumed the full acceleration bound on each axis at once, so near the corner no admissible velocity could stop before both walls and
+    the walker overshot to 1.90 (limit 1.85). Checks the walker stays inside the shrunk room."""
+    far = series((-1.8, -1.8), (0.0, 0.0))
+    positions, _, _, _ = vo_run([far], ["robot"], "left", start=(0.0, 0.0), goal=(1.95, 1.95), v0=(1.06, 1.06), speed=1.5, steps=40)
+    print("VO corner, max |xy|", np.abs(positions).max())
+    assert np.abs(positions).max() <= HALF_SIDE - 0.15 + 1e-9
+
+
+def test_vo_pass_stops_at_its_goal():
+    """A pass at 1 m/s from (0, -1.5) to a goal at (0, 0.5) with the other agent far away. Before the fix the pass had no stopping condition
+    at its goal and overshot by 0.2 m, then oscillated. Checks the walker never passes the goal and stops there."""
+    far = series((-1.8, -1.8), (0.0, 0.0))
+    positions, _, _, _ = vo_run([far], ["robot"], "left", goal=(0.0, 0.5), v0=(0.0, 1.0), steps=40)
+    assert positions[:, 1].max() <= 0.5 + 1e-9
+    np.testing.assert_allclose(positions[-1], [0.0, 0.5], atol=1e-3)
+    assert np.linalg.norm(positions[-1] - positions[-2]) / SUB_DT < 1e-2
 
 
 # Wall check
