@@ -1,16 +1,17 @@
 """The skills output mode: every 0.4 s the model chooses a skill, and code turns the choice into motion at the 10 Hz of the input series.
 
-- walk: a straight line to the goal at the chosen speed, ignoring the other agents.
+- walk: toward the goal at the chosen speed, ignoring the other agents (a straight line once the walker heads at the goal).
 - pass: toward the goal at the chosen speed, avoiding both other agents with a velocity obstacle, on the chosen side of the named one
   (vo_pass_substeps), inside the walls. It lasts until another skill is chosen.
-- wait: stop at once.
+- wait: slow to a stop and stand.
 - continue: keep the current skill with its agent, side and speed.
 
 The pass picks, at every 0.1 s sub-step, the velocity closest to the preferred velocity (straight to the goal at the chosen speed) among
 candidates sampled from the admissible set around the walker's current velocity (a change of at most VO_MAX_ACCEL_M_S2 * SUB_DT) that keep
 every other agent's velocity obstacle clear for VO_HORIZON_S, and, for the named agent, that pass on the chosen side. Inside a 0.4 s decision the other agents are read from the trip's 10 Hz input series at every sub-step (position,
 and velocity as the observation defines it), never from their future in the text. The walker's 10 Hz velocity carries over from one
-decision to the next, and it is the walker's velocity at the end of the last sub-step.
+decision to the next, and it is the walker's velocity at the end of the last sub-step. Every skill changes that velocity by at most
+VO_MAX_ACCEL_M_S2 * SUB_DT per sub-step, so a switch between skills turns and changes speed smoothly.
 
 The social-force pass (SidedSocialForce, pass_substeps, FORCE_CONFIG) stays in this file only for comparison on this branch. It is not
 used by SkillPlanner.
@@ -377,13 +378,41 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
     return np.array(positions), v, sign, np.array(distances), 0
 
 
-def walk_substeps(xy: np.ndarray, goal: np.ndarray, speed: float, n: int) -> tuple[np.ndarray, np.ndarray]:
-    """n sub-steps of SUB_DT of a straight walk toward goal at speed, stopping at the goal: the (n, 2) positions and the final velocity."""
-    positions, v = [], np.zeros(2)
+def bounded_toward(v: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """The velocity of the admissible set around v (a change of at most VO_MAX_ACCEL_M_S2 * SUB_DT) closest to target: target itself when it
+    is within reach, otherwise the point of the disc toward it."""
+    change = target - v
+    r = VO_MAX_ACCEL_M_S2 * SUB_DT
+    return v + change * min(1.0, r / np.linalg.norm(change)) if np.linalg.norm(change) > r else target
+
+
+def walk_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """n sub-steps of SUB_DT of a walk toward goal at speed, ignoring the other agents, from the walker's velocity v: each sub-step takes the
+    velocity of the admissible set closest to the preferred velocity (speed toward the goal, or the velocity that reaches it in one
+    sub-step when it is nearer), as the pass's selection does with no agent to avoid, so a switch into walk turns and changes speed at
+    most at VO_MAX_ACCEL_M_S2. Near the goal the preferred speed is also capped at the largest speed s from which the walker, after this
+    sub-step, can still stop before the goal (s SUB_DT + s^2 / (2 VO_MAX_ACCEL_M_S2) <= d, d the distance left: the stopping condition of
+    can_stop_inside). Returns the (n, 2) positions and the final velocity."""
+    positions, v = [], np.asarray(v, float)
     for _ in range(n):
         step = goal - xy
-        v = speed * unit(step) if np.linalg.norm(step) > 0 else np.zeros(2)
-        xy = xy + unit(step) * min(speed * SUB_DT, np.linalg.norm(step))
+        d = float(np.linalg.norm(step))
+        a_dt = VO_MAX_ACCEL_M_S2 * SUB_DT
+        stoppable = -a_dt + np.sqrt(a_dt ** 2 + 2 * VO_MAX_ACCEL_M_S2 * d)
+        v_pref = min(speed, stoppable) * unit(step) if d > 0 else np.zeros(2)
+        v = bounded_toward(v, v_pref)
+        xy = xy + SUB_DT * v
+        positions.append(xy)
+    return np.array(positions), v
+
+
+def wait_substeps(xy: np.ndarray, v: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """n sub-steps of SUB_DT of a wait: the walker slows to a stop at VO_MAX_ACCEL_M_S2 from its velocity v and then stands. Returns the
+    (n, 2) positions and the final velocity."""
+    positions, v = [], np.asarray(v, float)
+    for _ in range(n):
+        v = bounded_toward(v, np.zeros(2))
+        xy = xy + SUB_DT * v
         positions.append(xy)
     return np.array(positions), v
 
@@ -490,9 +519,9 @@ class SkillPlanner(QueryPlanner):
         j = SCORED_STEP * (len(scene.track) - 1)  # the series sample at the scene's time
         nonfinite = 0  # pass sub-steps without a finite force (always 0 for the velocity obstacle pass)
         if c["skill"] == "walk":
-            substeps, self.velocity = walk_substeps(xy, goal, c["speed_m_s"], SCORED_STEP)
+            substeps, self.velocity = walk_substeps(xy, self.velocity, goal, c["speed_m_s"], SCORED_STEP)
         elif c["skill"] == "wait":
-            substeps, self.velocity = np.repeat(xy[None], SCORED_STEP, axis=0), np.zeros(2)
+            substeps, self.velocity = wait_substeps(xy, self.velocity, SCORED_STEP)
         else:
             ids = list(self.others.values())
             series = [np.asarray(self.trip["input_tracks_10hz"]["tracks"][a], float)[:, :2] for a in ids]

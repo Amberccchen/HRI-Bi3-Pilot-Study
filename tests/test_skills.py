@@ -15,7 +15,7 @@ from traj_gen.harness.presets import PRESETS
 from traj_gen.observation.prompting import PromptBuilder
 from traj_gen.observation.scene import Scene, track_motion
 from traj_gen.outputs.skills import (FORCE_CONFIG, SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, Config, SidedSocialForce, SocialForce, candidate_velocities, crossing,
-                                     pass_substeps, side_is_free, turning_sign, vo_pass_substeps, walk_substeps)
+                                     pass_substeps, side_is_free, turning_sign, vo_pass_substeps, wait_substeps, walk_substeps)
 
 LAAS_SITE = {**SITE, "footprint_m": [0.668, 0.668]}  # the PR2 at LAAS
 HALF_SIDE = 2.0  # the 3.5 m room: walls 2.0 m from the centre
@@ -304,10 +304,26 @@ def test_the_agent_is_read_from_the_series_at_each_substep():
     assert np.abs(a[2:] - b[2:]).min() > 1e-4
 
 
-def test_walk_goes_straight_at_its_speed_and_stops_at_the_goal():
-    positions, v = walk_substeps(np.array([0.0, 0.0]), np.array([0.3, 0.4]), 1.0, 8)  # 0.5 m away
+def test_walk_heading_at_the_goal_goes_straight_and_stops_at_the_goal():
+    positions, v = walk_substeps(np.array([0.0, 0.0]), np.array([0.6, 0.8]), np.array([1.2, 1.6]), 1.0, 30)  # 2 m away, already at speed
     np.testing.assert_allclose(positions[:4], np.outer([0.1, 0.2, 0.3, 0.4], [0.6, 0.8]), atol=1e-12)
-    np.testing.assert_allclose(positions[-1], [0.3, 0.4], atol=1e-12)
+    np.testing.assert_allclose(positions[:, 0] * 0.8 - positions[:, 1] * 0.6, 0.0, atol=1e-12)  # on the line to the goal
+    assert np.linalg.norm(positions[-1] - [1.2, 1.6]) < 1e-3 and np.linalg.norm(v) < 1e-2
+    assert (np.linalg.norm(positions, axis=1) <= 2.0 + 1e-9).all()  # never past the goal
+
+
+def test_a_switch_into_walk_or_wait_changes_the_velocity_at_most_by_the_bound():
+    """A walker moving sideways at 1.2 m/s turns toward the goal ahead within the bound, and a wait slows it to a stop within the bound."""
+    v0 = np.array([1.2, 0.0])
+    for positions, v in (walk_substeps(np.array([0.0, -1.5]), v0, np.array([0.0, 1.6]), 1.0, 20), wait_substeps(np.array([0.0, -1.5]), v0, 10)):
+        velocities = np.diff(np.vstack([[0.0, -1.5], positions]), axis=0) / SUB_DT
+        change = np.linalg.norm(np.diff(np.vstack([v0, velocities]), axis=0), axis=1)
+        assert change.max() <= VO_MAX_ACCEL_M_S2 * SUB_DT + 1e-9
+    walked, v_walk = walk_substeps(np.array([0.0, -1.5]), v0, np.array([0.0, 1.6]), 1.0, 20)
+    to_goal = np.array([0.0, 1.6]) - walked[-1]
+    np.testing.assert_allclose(v_walk, to_goal / np.linalg.norm(to_goal), atol=1e-9)  # heading at the goal at its speed after the turn
+    waited, v_wait = wait_substeps(np.array([0.0, -1.5]), v0, 10)
+    assert np.linalg.norm(v_wait) == 0.0 and np.allclose(waited[-1], waited[-2])  # stopped after 6 sub-steps, then stands
 
 
 # Wall check
@@ -352,18 +368,23 @@ def test_walk_wait_and_continue():
     planner.closing_text(scene)
     assert planner.parse('{"skill": "continue"}', 1) is None  # nothing under way yet
     xy, goal = scene.track[-1], scene.goal_xy
+    v0 = scene.speed * np.array([np.cos(scene.heading), np.sin(scene.heading)])  # the first decision starts from the state's motion
+    expected, v1 = walk_substeps(xy, v0, goal, 1.2, 4)
     walked, raw = decide(planner, scene, {"skill": "walk", "speed": 1.2})
-    np.testing.assert_allclose(walked[0], xy + 0.48 * (goal - xy) / np.linalg.norm(goal - xy), atol=1e-12)
+    np.testing.assert_allclose(walked[0], expected[-1], atol=1e-12)
+    np.testing.assert_allclose(np.asarray(planner.record["substeps_m"]), expected, atol=1e-12)
     assert raw.tolist() == [1.2]
     track = np.vstack([track[: start + 1], walked])
     later = Scene(trip, SITE, start + 1, track, planner.motion(None, scene, track))
-    assert later.speed == pytest.approx(1.2)
+    assert later.speed == pytest.approx(np.linalg.norm(v1))
     kept, _ = decide(planner, later, {"skill": "continue"})
-    np.testing.assert_allclose(np.linalg.norm(kept[0] - walked[0]), 0.48, atol=1e-12)
+    np.testing.assert_allclose(kept[0], walk_substeps(walked[0], v1, goal, 1.2, 4)[0][-1], atol=1e-12)
     assert planner.record["continued"] and not planner.record["switched"] and planner.record["speed_m_s"] == 1.2
+    v2 = planner.velocity.copy()
     waited, raw = decide(planner, later, {"skill": "wait"})
-    np.testing.assert_array_equal(waited[0], later.track[-1])
-    assert raw.tolist() == [0.0] and planner.motion(None, later, track)[1] == 0.0 and planner.record["switched"]
+    np.testing.assert_allclose(waited[0], wait_substeps(later.track[-1], v2, 4)[0][-1], atol=1e-12)
+    assert raw.tolist() == [0.0] and planner.record["switched"]
+    assert planner.motion(None, later, track)[1] == pytest.approx(max(0.0, np.linalg.norm(v2) - 4 * VO_MAX_ACCEL_M_S2 * SUB_DT))
 
 
 def test_a_pass_starts_from_the_velocity_the_last_skill_left():
