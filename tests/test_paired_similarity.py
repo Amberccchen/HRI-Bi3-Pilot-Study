@@ -7,6 +7,8 @@ from metrics.human_similarity import FEATURE_NAMES
 from traj_gen.analysis import paired_similarity as P
 
 FEATURES = list(FEATURE_NAMES)
+GENERATION = [f"g{k}" for k in range(1, 7)]
+COMPARISON = [f"c{k}" for k in range(6)]
 
 
 def move(rng, trial, speed_shift=0.0):
@@ -16,12 +18,13 @@ def move(rng, trial, speed_shift=0.0):
             "min_distance_human": rng.uniform(0.5, 2, 1)}
 
 
-def site(seed=1, comparison_trials=6, moves_per_trial=8, generation_trials=("g1", "g2", "g3"), traversals_per_trial=4):
-    """(real moves {trip id: record}, real contact {trip id: bool}, generation traversals by trial)."""
+def site(seed=1, moves_per_trial=8, traversals_per_trial=4):
+    """(real moves {trip id: record}, real contact {trip id: bool}, generation traversals by trial). Each generation trial also has a real
+    move that is not a traversal, so the sample-choice vectors are longer than the arm's traversals."""
     rng = np.random.default_rng(seed)
-    real = {f"c{c}_{k}": move(rng, f"c{c}") for c in range(comparison_trials) for k in range(moves_per_trial)}
-    traversals = {g: [f"{g}_{k}" for k in range(traversals_per_trial)] for g in generation_trials}
-    real |= {t: move(rng, g) for g, trips in traversals.items() for t in trips}
+    real = {f"{c}_{k}": move(rng, c) for c in COMPARISON for k in range(moves_per_trial)}
+    traversals = {g: [f"{g}_{k}" for k in range(traversals_per_trial)] for g in GENERATION}
+    real |= {t: move(rng, g) for g, trips in traversals.items() for t in [*trips, f"{g}_other"]}
     contact = {t: bool(rng.random() < 0.3) for trips in traversals.values() for t in trips}
     return real, contact, traversals
 
@@ -30,9 +33,22 @@ def copies(real, contact, trips, n_samples=1):
     return {t: [{**real[t], "contact": contact[t]} for _ in range(n_samples)] for t in trips}
 
 
-def score(generated, real, contact, **kw):
-    rows, resamples, trials = P.score_site(generated, real, contact, n_resamples=kw.pop("n_resamples", 60), seed=kw.pop("seed", 0), **kw)
-    return {(r["arm"], r["feature"]): r for r in rows}, resamples, trials
+def differing(real, trips, seed=5, n_samples=3):
+    """n_samples per traversal that differ in speed and contact."""
+    rng = np.random.default_rng(seed)
+    return {t: [{**real[t], "speed": real[t]["speed"] + rng.normal(0, 0.3), "contact": bool(rng.random() < 0.5)} for _ in range(n_samples)]
+            for t in trips}
+
+
+def all_trips(traversals, trials=GENERATION):
+    return [t for g in trials for t in traversals[g]]
+
+
+def score(generated, real, contact, n_resamples=60, seed=0):
+    drawn = P.comparison_draws(len(COMPARISON), n_resamples, seed)
+    rows, resamples, plan = P.score_site(generated, real, contact, generation_trials=GENERATION, comparison_trials=COMPARISON,
+                                         comparison_resamples=drawn, seed=seed)
+    return {(r["arm"], r["feature"]): r for r in rows}, resamples, plan
 
 
 def test_weighted_w1_matches_scipy():
@@ -49,30 +65,27 @@ def test_weighted_w1_matches_scipy():
 
 def test_copies_of_real_moves_give_zero_difference():
     real, contact, traversals = site()
-    trips = [t for ts in traversals.values() for t in ts]
-    rows, resamples, _ = score({"copy": copies(real, contact, trips, n_samples=2)}, real, contact)
+    rows, resamples, _ = score({"copy": copies(real, contact, all_trips(traversals), n_samples=2)}, real, contact)
     for f in [*FEATURES, P.CONTACT]:
         assert np.all(resamples[("copy", f)]["D"] == 0)
         assert rows[("copy", f)]["D"] == 0
+        assert rows[("copy", f)]["n_resamples_valid"] == 60
         assert rows[("copy", f)]["verdict"] == P.NOT_DISTINGUISHABLE
     assert rows[("copy", "speed")]["W_direct"] == pytest.approx(0, abs=1e-12)
 
 
 def test_faster_generated_speed_is_farther_than_real():
     real, contact, traversals = site()
-    trips = [t for ts in traversals.values() for t in ts]
-    faster = {t: [{**r, "speed": r["speed"] + 0.5} for r in samples] for t, samples in copies(real, contact, trips).items()}
+    faster = {t: [{**r, "speed": r["speed"] + 0.5} for r in samples] for t, samples in copies(real, contact, all_trips(traversals)).items()}
     rows, _, _ = score({"faster": faster}, real, contact)
     assert rows[("faster", "speed")]["D"] > 0
     assert rows[("faster", "speed")]["D_lo"] > 0
     assert rows[("faster", "speed")]["verdict"] == "farther than real"
 
 
-def test_same_seed_same_output_and_arms_share_the_draws():
+def test_same_seed_same_output_and_identical_arms_share_the_draws():
     real, contact, traversals = site()
-    trips = [t for ts in traversals.values() for t in ts]
-    rng = np.random.default_rng(5)
-    noisy = {t: [{**real[t], "speed": real[t]["speed"] + rng.normal(0, 0.3), "contact": bool(rng.random() < 0.5)} for _ in range(3)] for t in trips}
+    noisy = differing(real, all_trips(traversals))
     first = score({"a": noisy, "b": noisy}, real, contact, seed=3)
     second = score({"a": noisy, "b": noisy}, real, contact, seed=3)
     for f in [*FEATURES, P.CONTACT]:
@@ -80,34 +93,98 @@ def test_same_seed_same_output_and_arms_share_the_draws():
             np.testing.assert_array_equal(first[1][("a", f)][name], second[1][("a", f)][name])
             np.testing.assert_array_equal(first[1][("a", f)][name], first[1][("b", f)][name])
     assert pd.DataFrame(first[0].values()).equals(pd.DataFrame(second[0].values()))
+    assert first[2] == second[2]
+
+
+def test_arms_covering_the_same_trials_share_generation_draws_and_fewer_trials_get_their_own():
+    real, contact, traversals = site()
+    trips = all_trips(traversals)
+    # b covers the same six trials as a but misses one traversal, c covers five trials
+    a, b, c = differing(real, trips, seed=5), differing(real, trips[1:], seed=6), differing(real, all_trips(traversals, GENERATION[:5]), seed=7)
+    _, resamples, plan = score({"a": a, "b": b, "c": c}, real, contact)
+    assert sorted(tuple(g["trials"]) for g in plan["generation"]) == [tuple(GENERATION[:5]), tuple(GENERATION)]
+    assert len(plan["generation"][0]["draws"]) == 60
+    draws = {tuple(g["trials"]): np.array(g["draws"]) for g in plan["generation"]}
+    assert not np.array_equal(draws[tuple(GENERATION[:5])], draws[tuple(GENERATION)][:, :5])
+    # a and b see the same comparison and generation draws: their real piles are the same in every resample where the traversal b
+    # misses was not drawn, and the comparison pile is the same in all
+    same_real = resamples[("a", "speed")]["W_real"] == resamples[("b", "speed")]["W_real"]
+    g1 = np.array([0 not in d for d in draws[tuple(GENERATION)]])
+    assert np.all(same_real[g1])
+    # and identical copies of a and b give identical results (the sample-choice numbers are shared too)
+    _, twins, _ = score({"a": a, "b": {t: a[t] for t in trips[1:]}}, real, contact)
+    _, alone, _ = score({"b": {t: a[t] for t in trips[1:]}}, real, contact)
+    for name in ("W_gen", "W_real", "W_direct"):
+        np.testing.assert_array_equal(twins[("b", "speed")][name], alone[("b", "speed")][name])
+
+
+def test_brute_force_one_resample():
+    real, contact, traversals = site()
+    trips = all_trips(traversals)
+    generated = differing(real, trips, seed=11)
+    n_resamples, seed = 40, 2
+    drawn = P.comparison_draws(len(COMPARISON), n_resamples, seed)
+    _, resamples, plan = P.score_site({"arm": generated}, real, contact, generation_trials=GENERATION, comparison_trials=COMPARISON,
+                                      comparison_resamples=drawn, seed=seed)
+    sizes = [len([t for t in real if real[t]["trial"][1] == g]) for g in GENERATION]
+    _, trial_draws, uniforms = P.generation_draws(sizes, n_resamples, P.trial_set_seed(seed, GENERATION))
+    np.testing.assert_array_equal(trial_draws, plan["generation"][0]["draws"])
+    b = next(b for b in range(n_resamples) if len(set(drawn[b])) < len(COMPARISON) and len(set(trial_draws[b])) < len(GENERATION))
+    floor = lambda values, f: np.maximum(values, 10.0) if f == "turning_angle" else values  # noqa: E731
+    chosen, real_side, real_contact = [], [], []
+    for i, u in zip(trial_draws[b], uniforms[b]):
+        trial_trips = sorted(t for t in real if real[t]["trial"][1] == GENERATION[i])
+        for t in traversals[GENERATION[i]]:
+            chosen.append(generated[t][int(u[trial_trips.index(t)] * 3)])
+            real_side.append(real[t])
+            real_contact.append(contact[t])
+    for f in FEATURES:
+        comp = floor(np.concatenate([real[t][f] for c in drawn[b] for t in real if real[t]["trial"][1] == COMPARISON[c]]), f)
+        gen = floor(np.concatenate([r[f] for r in chosen]), f)
+        rl = floor(np.concatenate([r[f] for r in real_side]), f)
+        w_gen, w_real = wasserstein_distance(gen, comp), wasserstein_distance(rl, comp)
+        got = resamples[("arm", f)]
+        assert got["W_gen"][b] == pytest.approx(w_gen, abs=1e-10)
+        assert got["W_real"][b] == pytest.approx(w_real, abs=1e-10)
+        assert got["D"][b] == pytest.approx(w_gen - w_real, abs=1e-10)
+        assert got["W_direct"][b] == pytest.approx(wasserstein_distance(gen, rl), abs=1e-10)
+    got = resamples[("arm", P.CONTACT)]
+    assert got["W_gen"][b] == pytest.approx(np.mean([r["contact"] for r in chosen]))
+    assert got["W_real"][b] == pytest.approx(np.mean(real_contact))
+
+
+def test_samples_are_picked_about_equally_often():
+    real, contact, traversals = site()
+    trips = all_trips(traversals)
+    marked = {t: [{**real[t], "contact": k == 0} for k in range(3)] for t in trips}  # contact marks the first of three samples
+    rows, resamples, _ = score({"marked": marked}, real, contact, n_resamples=200)
+    assert rows[("marked", P.CONTACT)]["W_gen"] == pytest.approx(1 / 3, abs=0.02)  # 200 x 24 picks: SD about 0.007
+    assert resamples[("marked", P.CONTACT)]["W_gen"].mean() == pytest.approx(1 / 3, abs=0.02)
 
 
 def test_turning_floor_in_every_pile():
     record = {"turning_angle": np.array([0.0, 3.0, 10.0, 25.0])}
     np.testing.assert_array_equal(P.floored(record)["turning_angle"], [10.0, 10.0, 10.0, 25.0])
-    # Two sets that differ only below the floor score the same.
     real, contact, traversals = site()
-    trips = [t for ts in traversals.values() for t in ts]
+    trips = all_trips(traversals)
     for r in real.values():
         r["turning_angle"] = r["turning_angle"] + 15  # all real and comparison angles at 15 deg or more
     straight = {t: [{**r, "turning_angle": np.zeros(3)} for r in samples] for t, samples in copies(real, contact, trips).items()}
     wobbly = {t: [{**r, "turning_angle": np.full(3, 9.0)} for r in samples] for t, samples in copies(real, contact, trips).items()}
-    rows, resamples, _ = score({"straight": straight, "wobbly": wobbly}, real, contact)
+    rows, _, _ = score({"straight": straight, "wobbly": wobbly}, real, contact)
     assert rows[("straight", "turning_angle")]["W_gen"] == rows[("wobbly", "turning_angle")]["W_gen"]
-    # The comparison pile is floored too: copies of real moves with angles below 10 deg still give D = 0.
     for r in real.values():
         r["turning_angle"] = r["turning_angle"] - 15
     rows, _, _ = score({"copy": copies(real, contact, trips)}, real, contact)
     assert rows[("copy", "turning_angle")]["D"] == 0
-    floor = lambda trip_ids: np.maximum(np.concatenate([real[t]["turning_angle"] for t in trip_ids]), 10.0)
+    floor = lambda trip_ids: np.maximum(np.concatenate([real[t]["turning_angle"] for t in trip_ids]), 10.0)  # noqa: E731
     comparison = [t for t in real if t.startswith("c")]
     assert rows[("copy", "turning_angle")]["W_real"] == pytest.approx(wasserstein_distance(floor(trips), floor(comparison)), abs=1e-10)
 
 
 def test_one_generated_move_per_drawn_traversal(monkeypatch):
     real, contact, traversals = site()
-    trips = [t for ts in traversals.values() for t in ts]
-    generated = copies(real, contact, trips, n_samples=3)
+    trips = all_trips(traversals)
     sizes = []
     original = P.pile
 
@@ -117,26 +194,44 @@ def test_one_generated_move_per_drawn_traversal(monkeypatch):
         return original(records, feature)
 
     monkeypatch.setattr(P, "pile", counting)
-    score({"three": generated}, real, contact, n_resamples=20)
+    score({"three": copies(real, contact, trips, n_samples=3)}, real, contact, n_resamples=20)
     generated_sizes, real_sizes = sizes[0::2], sizes[1::2]  # pile(chosen) then pile(real) in every draw
     assert generated_sizes == real_sizes
     assert set(generated_sizes[:P.POINT_DRAWS]) == {len(trips)}
-    assert all(s % 4 == 0 and s > 0 for s in generated_sizes[P.POINT_DRAWS:])  # whole trials of 4 traversals, repeated when drawn twice
+    assert set(generated_sizes[P.POINT_DRAWS:]) == {len(trips)}  # every drawn trial adds its 4 traversals, six trials drawn
 
 
-def test_comparison_set_and_exclusion():
+def test_comparison_set_is_the_split_whatever_the_arms():
     real, contact, traversals = site()
-    a = copies(real, contact, traversals["g1"] + traversals["g2"])
-    b = copies(real, contact, traversals["g3"])
-    rows, _, trials = score({"a": a, "b": b}, real, contact)
-    assert trials["generation"] == ["g1", "g2", "g3"]
-    assert trials["comparison"] == [f"c{c}" for c in range(6)]  # every generation trial of any arm is out of the comparison set
-    excluded_rows, _, excluded_trials = score({"a": a, "b": b}, real, contact, excluded=frozenset({"g2", "g3"}))
-    assert excluded_trials["generation"] == ["g1"]
-    assert excluded_trials["comparison"] == trials["comparison"]
-    assert excluded_rows[("a", "speed")]["n_paired_traversals"] == 4
-    assert excluded_rows[("a", "speed")]["n_comparison_trials"] == 6
-    assert ("b", "speed") in excluded_rows and excluded_rows[("b", "speed")]["n_paired_traversals"] == 0
+    # g6's traversals all failed: the arm covers g1-g5 only, and g6's real moves stay out of the comparison set
+    rows, _, plan = score({"a": copies(real, contact, all_trips(traversals, GENERATION[:5]))}, real, contact)
+    assert plan["comparison_trials"] == COMPARISON
+    assert rows[("a", "speed")]["n_comparison_trials"] == 6 and rows[("a", "speed")]["n_comparison_moves"] == 48
+    trips = all_trips(traversals, GENERATION[:5])
+    comparison = np.concatenate([real[t]["speed"] for t in real if real[t]["trial"][1] in COMPARISON])
+    assert rows[("a", "speed")]["W_real"] == pytest.approx(wasserstein_distance(np.concatenate([real[t]["speed"] for t in trips]), comparison), abs=1e-10)
+
+
+def test_episodes_in_a_comparison_trial_raise():
+    real, contact, traversals = site()
+    trial_of = {t: r["trial"][1] for t, r in real.items()}
+    P.check_split({"a": set(traversals["g1"])}, trial_of, COMPARISON)
+    with pytest.raises(ValueError, match="comparison trials"):
+        P.check_split({"a": set(traversals["g1"]) | {"c2_0"}}, trial_of, COMPARISON)
+    with pytest.raises(ValueError, match="not a generation trial"):
+        score({"a": copies(real, {**contact, "c2_0": False}, ["c2_0"])}, real, {**contact, "c2_0": False})
+
+
+def test_too_few_generation_trials_gives_point_values_only():
+    real, contact, traversals = site()
+    rows, resamples, _ = score({"few": copies(real, contact, all_trips(traversals, GENERATION[:3]))}, real, contact)
+    for f in [*FEATURES, P.CONTACT]:
+        row = rows[("few", f)]
+        assert row["verdict"] == "too few generation trials (3)"
+        assert row["n_resamples_valid"] == 0
+        assert np.isnan(row["D_lo"]) and np.isnan(row["W_gen_hi"])
+        assert row["D"] == 0
+        assert ("few", f) not in resamples
 
 
 def test_traversal_without_real_move_is_an_error():
@@ -147,7 +242,11 @@ def test_traversal_without_real_move_is_an_error():
         score({"a": generated}, real, contact)
 
 
-def test_excluding_every_generation_trial_gives_no_rows():
-    real, contact, traversals = site()
-    rows, resamples, trials = score({"a": copies(real, contact, traversals["g1"])}, real, contact, excluded=frozenset({"g1"}))
-    assert rows == {} and resamples == {} and trials["generation"] == []
+def test_arm_spec_without_episodes_raises(tmp_path):
+    (tmp_path / "analysis").mkdir()
+    pd.DataFrame([{"kind": "human", "experiment": "straight", "framing": "-", "thinking": "-", "trip": "t", "sample": 0}]).to_csv(
+        tmp_path / "analysis" / "episodes.csv", index=False)
+    assert len(P.arm_episodes([{"run": tmp_path, "experiment": "straight", "framing": None, "thinking": None}])) == 1
+    with pytest.raises(ValueError, match="matches no person episode"):
+        P.arm_episodes([{"run": tmp_path, "experiment": "straight", "framing": None, "thinking": None},
+                        {"run": tmp_path, "experiment": "replay", "framing": None, "thinking": None}])
