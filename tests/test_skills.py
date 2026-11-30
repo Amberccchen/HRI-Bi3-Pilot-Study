@@ -14,7 +14,7 @@ from traj_gen.harness.episodes import save_trajectory
 from traj_gen.harness.presets import PRESETS
 from traj_gen.observation.prompting import PromptBuilder
 from traj_gen.observation.scene import Scene, track_motion
-from traj_gen.outputs.skills import (FORCE_CONFIG, SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, Config, SidedSocialForce, SocialForce, candidate_velocities, crossing,
+from traj_gen.outputs.skills import (FORCE_CONFIG, SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, WALK_MARGIN_M, Config, SidedSocialForce, SocialForce, candidate_velocities, crossing,
                                      pass_substeps, side_is_free, turning_sign, vo_assess, vo_pass_substeps, wait_substeps, walk_substeps)
 
 LAAS_SITE = {**SITE, "footprint_m": [0.668, 0.668]}  # the PR2 at LAAS
@@ -181,7 +181,7 @@ def vo_run(others, kinds, side, passed=0, speed=1.0, goal=GOAL, start=WALKER, st
     radii = [contact + VO_MARGIN_M[k] for contact, k in zip(contacts, kinds)]
     start, goal = np.array(start, float), np.array(goal, float)
     v0 = speed * (goal - start) / np.linalg.norm(goal - start) if v0 is None else np.array(v0, float)
-    positions, _, sign, distances, _ = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, passed, 0, side, sign, HALF_SIDE, steps)
+    positions, _, sign, distances, _, _ = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, passed, 0, side, sign, HALF_SIDE, steps)
     return positions, distances, pair_distances("human0", ids[kinds[passed]], site)[0], sign
 
 
@@ -327,6 +327,76 @@ def test_a_switch_into_walk_or_wait_changes_the_velocity_at_most_by_the_bound():
     assert np.linalg.norm(v_wait) == 0.0 and np.allclose(waited[-1], waited[-2])  # stopped after 6 sub-steps, then stands
 
 
+# Walk with avoidance: the velocity obstacle with no side
+
+FAR = [series((-1.8, 1.8), (0.0, 0.0)), series((1.8, -1.8), (0.0, 0.0))]  # a robot and a person standing in two corners, off the walker's line
+
+
+def walk_run(others, kinds, speed=1.0, goal=GOAL, start=WALKER, steps=50, site=LAAS_SITE, v0=None):
+    """The walk as SkillPlanner runs it (vo_pass_substeps with no side, radii the contact distances plus WALK_MARGIN_M, the speed capped at the
+    chosen speed) from start to goal among the series others (kinds as in vo_run), starting at v0 (default: speed toward the goal):
+    (positions, final velocity, contact distances, adjusted sub-steps)."""
+    ids = {"robot": "robot", "human": "human1"}
+    contacts = [pair_distances("human0", ids[k], site)[0] for k in kinds]
+    radii = [contact + WALK_MARGIN_M for contact in contacts]
+    start, goal = np.array(start, float), np.array(goal, float)
+    v0 = speed * (goal - start) / np.linalg.norm(goal - start) if v0 is None else np.array(v0, float)
+    positions, v, _, _, _, adjusted = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, None, 0, None, 0, HALF_SIDE, steps,
+                                                       cap_multiplier=1.0)
+    return positions, v, contacts, adjusted
+
+
+@pytest.mark.parametrize("v0", [None, (1.0, 0.0), (0.0, 0.0)])
+def test_walk_with_no_agent_near_is_the_plain_walk(v0):
+    """With no agent on a collision course and a start at most at the chosen speed, the selection takes the bounded point toward the
+    preferred velocity at every sub-step, so the walk gives the plain walk's sub-steps (walk_substeps), also while it turns or speeds up
+    within the bound. Equal to rounding: candidate_velocities forms that point as v + (v_pref - v), walk_substeps takes v_pref itself."""
+    v_start = np.array([0.0, 1.0]) if v0 is None else np.array(v0, float)
+    positions, v, _, adjusted = walk_run(FAR, ["robot", "human"], v0=v_start, steps=40)
+    expected, v_expected = walk_substeps(WALKER, v_start, GOAL, 1.0, 40)
+    np.testing.assert_allclose(positions, expected, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(v, v_expected, atol=1e-12, rtol=0)
+    assert adjusted == 0
+
+
+def test_walk_entered_above_the_chosen_speed_slows_as_fast_as_the_bound_allows():
+    """Entered at 1.2 m/s sideways with a chosen speed of 1.0 m/s and no agent near, the walk drops the candidates faster than
+    max(1.0, |v| - VO_MAX_ACCEL_M_S2 * SUB_DT) (candidate_velocities), so it is not the plain walk, which turns at once at up to 1.2 m/s. The
+    walk's speed never rises and is at most 1.0 m/s from the second sub-step on."""
+    v0 = np.array([1.2, 0.0])
+    positions, v, _, adjusted = walk_run(FAR, ["robot", "human"], v0=v0, steps=40)
+    expected, _ = walk_substeps(WALKER, v0, GOAL, 1.0, 40)
+    speeds = np.linalg.norm(np.diff(np.vstack([WALKER, positions]), axis=0) / SUB_DT, axis=1)
+    assert adjusted > 0 and np.abs(positions - expected).max() > 0.01
+    assert speeds[0] <= 1.2 - VO_MAX_ACCEL_M_S2 * SUB_DT + 1e-9 and speeds[1:].max() <= 1.0 + 1e-9
+    assert np.linalg.norm(positions[-1] - GOAL) < 0.05
+
+
+@pytest.mark.parametrize("kind", ["robot", "human"])
+def test_walk_gets_past_an_agent_standing_on_its_line_without_contact(kind):
+    """A LAAS robot or a person standing on the straight line to the goal: the walker stays outside the contact distance at every sub-step, gets
+    past and reaches the goal, and its velocity differs from the plain walk's on some sub-steps."""
+    agents = [series((0.0, 0.0), (0.0, 0.0)), FAR[1]] if kind == "robot" else [FAR[0], series((0.0, 0.0), (0.0, 0.0))]
+    positions, v, contacts, adjusted = walk_run(agents, ["robot", "human"], steps=80)
+    on_line = 0 if kind == "robot" else 1
+    distances = np.linalg.norm(positions - agents[on_line][1:81], axis=1)
+    print("walk past standing", kind, "closest", distances.min(), "contact", contacts[on_line], "adjusted", adjusted, "end", positions[-1])
+    assert distances.min() >= contacts[on_line]
+    assert np.linalg.norm(positions - agents[1 - on_line][1:81], axis=1).min() >= contacts[1 - on_line]
+    assert np.linalg.norm(positions[-1] - GOAL) < 0.05 and adjusted > 0
+
+
+@pytest.mark.parametrize("speed", [0.6, 1.0, 1.3])
+def test_walk_speed_never_exceeds_the_chosen_speed(speed):
+    """Around a standing robot on the line and a person coming head-on, the walk's speed stays at or below the chosen speed (not
+    PASS_CAP_MULTIPLIER times it)."""
+    agents = [series((0.0, 0.0), (0.0, 0.0)), series((0.3, 1.6), (0.0, -0.8))]
+    positions, v, _, adjusted = walk_run(agents, ["robot", "human"], speed=speed, steps=80)
+    velocities = np.diff(np.vstack([WALKER, positions]), axis=0) / SUB_DT
+    assert adjusted > 0
+    assert np.linalg.norm(velocities, axis=1).max() <= speed + 1e-9 and np.linalg.norm(v) <= speed + 1e-9
+
+
 # Review findings on the velocity obstacle pass
 
 
@@ -468,6 +538,8 @@ def decide(planner, scene, reply: dict):
 
 def test_walk_wait_and_continue():
     planner, trip, track, start = skill_setup()
+    for other, xy in (("robot", [-1.9, -1.9]), ("human1", [1.9, -1.9])):  # both others far away and still, so the walk is the plain walk
+        trip["input_tracks_10hz"]["tracks"][other][:, :2] = xy
     scene = scene_at(trip, track, start)
     planner.closing_text(scene)
     assert planner.parse('{"skill": "continue"}', 1) is None  # nothing under way yet
@@ -489,6 +561,32 @@ def test_walk_wait_and_continue():
     np.testing.assert_allclose(waited[0], wait_substeps(later.track[-1], v2, 4)[0][-1], atol=1e-12)
     assert raw.tolist() == [0.0] and planner.record["switched"]
     assert planner.motion(None, later, track)[1] == pytest.approx(max(0.0, np.linalg.norm(v2) - 4 * VO_MAX_ACCEL_M_S2 * SUB_DT))
+
+
+def test_a_walk_decision_records_its_adjusted_substeps():
+    """walk_adjusted_substeps counts the sub-steps of a walk decision whose velocity differs from the plain walk's: 0 with both others far
+    away, above 0 with the robot standing on the walker's line to its goal. None for a pass or a wait."""
+    planner, trip, track, start = skill_setup()
+    for other, xy in (("robot", [-1.9, -1.9]), ("human1", [1.9, -1.9])):  # both others far away and still
+        trip["input_tracks_10hz"]["tracks"][other][:, :2] = xy
+    scene = scene_at(trip, track, start)
+    walked, _ = decide(planner, scene, {"skill": "walk", "speed": 1.0})
+    assert planner.record["walk_adjusted_substeps"] == 0
+    v0 = scene.speed * np.array([np.cos(scene.heading), np.sin(scene.heading)])
+    np.testing.assert_allclose(np.asarray(planner.record["substeps_m"]), walk_substeps(scene.track[-1], v0, scene.goal_xy, 1.0, 4)[0], atol=1e-12)
+    decide(planner, scene, {"skill": "wait"})
+    assert planner.record["walk_adjusted_substeps"] is None
+
+    planner, trip, track, start = skill_setup()
+    scene = scene_at(trip, track, start)
+    xy, goal = scene.track[-1], scene.goal_xy
+    trip["input_tracks_10hz"]["tracks"]["robot"][:, :2] = xy + 0.9 * (goal - xy) / np.linalg.norm(goal - xy)  # 0.9 m ahead on the line
+    trip["input_tracks_10hz"]["tracks"]["human1"][:, :2] = [1.9, -1.9]
+    decide(planner, scene, {"skill": "walk", "speed": 1.0})
+    assert planner.record["walk_adjusted_substeps"] > 0
+    assert planner.plan_record({"skill": "walk", "speed": 1.0})["walk_adjusted_substeps"] == planner.record["walk_adjusted_substeps"]
+    decide(planner, scene, {"skill": "pass", "agent": "robot", "side": planner.offered["agents"]["robot"][0], "speed": 1.0})
+    assert planner.record["walk_adjusted_substeps"] is None
 
 
 def test_a_pass_starts_from_the_velocity_the_last_skill_left():
