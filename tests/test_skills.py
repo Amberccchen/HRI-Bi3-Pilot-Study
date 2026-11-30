@@ -430,6 +430,20 @@ def test_vo_walker_does_not_sidestep_to_the_wrong_side_of_a_standing_robot(start
     assert distances.min() > contact
 
 
+@pytest.mark.parametrize("speed", [0.2, 0.4])
+def test_vo_walker_with_the_agent_on_the_wrong_side_is_not_pushed_into_contact(speed):
+    """A slow walker starting from rest, asked to keep a standing person on its left while the person stands 0.40 m away on its right and
+    ahead (outside the contact distance 0.30 m, inside the inflated radius 0.60 m). Every candidate that does not close on the person has
+    q = p, the person on the right. Under the closest-approach rule alone they were all excluded, and the walker crept into contact (its
+    centre 0.07 m from the person's). A candidate that does not close is never excluded by the side rule, so the walker stays outside contact
+    and gets past (here with the person on its right: passing it on the left is out of reach from this start)."""
+    person = series((0.35, 0.2), (0.0, 0.0))
+    positions, distances, contact, _ = vo_run([person, FAR[0]], ["human", "robot"], "left", speed=speed, goal=(0.0, 1.6), start=(0.0, 0.0),
+                                              steps=60, v0=(0.0, 0.0))
+    print("VO wrong side, slow", speed, "closest", distances.min(), "contact", contact, "end", positions[-1])
+    assert distances.min() >= contact and positions[-1][1] > 0.6
+
+
 @pytest.mark.parametrize("side", ["left", "right"])
 def test_vo_walker_overtaken_from_behind_stays_outside_contact(side):
     """A slow walker (0, -1.5) at 0.6 m/s overtaken from 0.8 m behind by a person at 1.4 m/s almost on its line (x = 0.05), contact 0.30 m,

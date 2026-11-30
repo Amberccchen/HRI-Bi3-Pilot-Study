@@ -317,7 +317,8 @@ def vo_assess(candidates: np.ndarray, xy: np.ndarray, agents: list[tuple[np.ndar
     """For (M, 2) candidates and the other agents' (position, velocity): the (A, M) times to collision with each inflated radius (radii)
     and with each contact radius (contacts), the (A, M) speeds toward each agent's centre (positive when closing), and for the passed
     agent the (M,) side-allowed mask, the (M,) left / right sign of the closest approach judged along the unit vector d, and the (M,)
-    closing mask (the rules in vo_pass_substeps). With passed None (no side) every candidate is side-allowed, with sign 0 and not closing."""
+    closing mask (the rules in vo_pass_substeps; the side-allowed mask here is the closest-approach judgment, and vo_pass_substeps also
+    allows the candidates that do not close). With passed None (no side) every candidate is side-allowed, with sign 0 and not closing."""
     ttc, ttc_contact, approach = (np.empty((len(agents), len(candidates))) for _ in range(3))
     side_ok, side_lr, side_closing = np.ones(len(candidates), bool), np.zeros(len(candidates)), np.zeros(len(candidates), bool)
     for a, ((p_a, v_a), radius, contact) in enumerate(zip(agents, radii, contacts)):
@@ -395,10 +396,13 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
     (can_stop_inside). Side: for the passed agent every candidate is judged by its closest-approach offset q = p + t* w, with w = v -
     v_agent, p = xy - agent and t* = max(0, -p . w / |w|^2), so a candidate that does not close (w . p >= 0) has q = p, the agent's side
     now. The agent is on the walker's left when cross(d, -q) > 0, with d the walker's unit direction to its goal (its velocity's direction
-    at the goal), and the walker passes in front of the agent when q . v_agent > 0. A candidate is excluded when it puts the agent on the
-    wrong side, except that a non-closing candidate with q exactly on the line of d (or across the agent's line of travel) is not, and no
-    candidate is excluded while the walker is past the agent along d ((agent - xy) . d <= 0, which includes an agent coming from behind
-    until it draws level). "left" / "right" keep sign at +1 / -1.
+    at the goal), and the walker passes in front of the agent when q . v_agent > 0. A closing candidate (w . p < 0) is excluded when it puts
+    the agent on the wrong side. A candidate that does not close on the passed agent is never excluded by the side rule, for all four
+    sides: its q is p, the agent's side now, so while the agent was on the wrong side along d every non-closing velocity would be excluded,
+    including the collision-free ones, and a slow walker crept into contact (FINDINGS.md of full_study/contact_cause, "side rule excluded
+    a collision-free velocity"). No candidate is excluded while the walker is past the agent along d ((agent - xy) . d <= 0, which
+    includes an agent coming from behind until it draws level). The side fallback's grid targets keep the closest-approach judgment
+    (vo_assess) without this exception. "left" / "right" keep sign at +1 / -1.
     "in front" / "behind" use the in front / behind rule while the agent moves at CROSSING_MIN_SPEED_M_S or more, and store the left /
     right sign of the chosen velocity when it closes. Below that speed they keep the stored sign (turning_sign for the first value, and no
     constraint while it is 0). Selection: vo_select over the candidates that keep the walls and the side. When none keeps the side, the
@@ -426,6 +430,7 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
         candidates = candidate_velocities(v, v_pref, cap)
         ttc, ttc_contact, approach, side_ok, side_lr, side_closing = vo_assess(candidates, xy, agents, radii, contacts, passed, side, sign,
                                                                                 v_pref, goal, d)
+        side_ok = side_ok | ~side_closing  # a candidate that does not close on the passed agent is never excluded by the side rule
         walls_ok = can_stop_inside(xy, candidates, limit)
         index = vo_select(candidates, v_pref, ttc, ttc_contact, approach, side_ok & walls_ok)
         if index is None and walls_ok.any():
