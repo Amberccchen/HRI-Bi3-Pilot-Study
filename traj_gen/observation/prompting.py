@@ -28,6 +28,10 @@ from traj_gen.observation.scene import DT, PREDICT_S, PROMPT_HISTORY_S, Scene, p
 # scored_distances (person) and robot_scored_distances (robot): the scored contact and personal-space distances, and that waiting is allowed. Only with the steer, steer_vel and skills modes.
 FRAMINGS = {"neutral": "robot", "robot_scored_distances": "robot", "participant": "human", "scored_distances": "human"}
 SCORED_DISTANCE_FRAMINGS = {"scored_distances", "robot_scored_distances"}
+# How a planned person's system prompt states the top walking speed (prompts/pace/human/<pace>.txt). cap: the top speed as a number (the default).
+# easy: an easy, unhurried pace, with the top speed as a number for when the situation calls for it. no_number: a top speed without its number.
+# The robot's prompts have only cap.
+PACES = ("cap", "easy", "no_number")
 
 
 @dataclass
@@ -40,8 +44,13 @@ class PromptBuilder:
     """Prompts for one framing, set of images and output mode. mode is a QueryPlanner (template, key, example, units, to_units,
     and kind, the planned agent's kind, which framing must be written for)."""
 
-    def __init__(self, framing: str, mode, images: tuple[str, ...], max_steps: int, predict: bool):
+    def __init__(self, framing: str, mode, images: tuple[str, ...], max_steps: int, predict: bool, pace: str = "cap"):
         self.framing, self.mode, self.images, self.max_steps, self.predict, self.kind = framing, mode, images, max_steps, predict, mode.kind
+        self.pace = pace
+        if pace not in PACES:
+            raise ValueError(f"pace {pace!r} is not one of {', '.join(PACES)}")
+        if pace != "cap" and self.kind != "human":
+            raise ValueError(f"pace {pace!r} is only for a planned person: the robot's prompts state its top speed one way (pace='cap')")
         if FRAMINGS[framing] != self.kind:
             raise ValueError(f"framing {framing!r} is written for a planned {FRAMINGS[framing]}, not a {self.kind}")
         if (framing in SCORED_DISTANCE_FRAMINGS) != mode.scored_distance_framings:
@@ -64,7 +73,8 @@ class PromptBuilder:
         template = load_prompt("system", self.mode.system_template, self.kind)
         if self.kind == "robot":
             return template.format(robot_radius=u.len_text(radius), step=u.len_text(SPEED_CAP_M_S[self.kind] * DT), **fields)
-        return template.format(name=person_name(scene.agent), person_radius=u.len_text(radius), margin=u.len_text(ROOM_MARGIN_M[self.kind]), **fields)
+        pace = load_prompt("pace", self.pace, self.kind).format(speed_cap=fields["speed_cap"], unit=u.name)
+        return template.format(name=person_name(scene.agent), person_radius=u.len_text(radius), margin=u.len_text(ROOM_MARGIN_M[self.kind]), pace=pace, **fields)
 
     def captions(self, scene: Scene, kinds: tuple[str, ...]) -> str:
         """The "Attached images" block for the given kinds (empty without images)."""

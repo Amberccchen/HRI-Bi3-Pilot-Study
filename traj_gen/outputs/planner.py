@@ -159,7 +159,8 @@ class QueryPlanner(Planner):
 
     def prompt_builder(self, scene: Scene) -> PromptBuilder:
         """The prompts of a new conversation for this scene's remaining horizon (the builder fixes the longest plan allowed)."""
-        return PromptBuilder(self.framing, self, self.exp.images, self.max_steps(len(self.trip["time"]) - len(scene.track)), self.exp.predict)
+        return PromptBuilder(self.framing, self, self.exp.images, self.max_steps(len(self.trip["time"]) - len(scene.track)), self.exp.predict,
+                             self.exp.pace)
 
     @cached_property
     def cam(self) -> bytes:

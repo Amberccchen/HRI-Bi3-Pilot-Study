@@ -23,6 +23,7 @@ class Experiment:
     base: str | None = None  # id of the experiment without the prediction (_constvel_future rows only)
     true_future: bool = False  # give the other agents' recorded future positions in the text each turn
     check_rounds: int = 0  # check each plan against the recorded futures and report the first conflict back, up to this many revisions
+    pace: str = "cap"  # how a planned person's system prompt states the top speed (observation.prompting.PACES)
 
     @property
     def predict(self) -> bool:

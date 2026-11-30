@@ -1,6 +1,6 @@
 """Harnesses: everything that sets the model's prompts and loop, except the model, backend, effort, thinking, samples, concurrency and trips.
 
-A harness is eight settings:
+A harness is nine settings:
   episode     single_shot (one query at the trip start), rolling (re-plan every execute_s, each time in a fresh chat) or rolling_conv
               (the same in one growing conversation, harness.episodes.ConversationEpisode)
   output      the output mode: positions (one point per step in the world frame, outputs.positions.PositionPlanner), steer (a turn and a
@@ -18,17 +18,21 @@ A harness is eight settings:
   check       plan-check revision rounds, 0 = off (each plan is tested against the recorded futures, the first conflict is reported back).
               Only with prediction=true_future
   execute_s   executed motion between queries, rolling episodes only (DEFAULT_EXECUTE_S: 0.8 s, 0.4 s for vel1 and skills, 2.0 s for velseq). None for single shot
+  pace        how a planned person's system prompt states the top walking speed, one of observation.prompting.PACES: cap (the top speed as a
+              number, the default), easy (an easy, unhurried pace, and the top speed as a number for when the situation calls for it) or
+              no_number (a top speed without its number). The speed cap enforced in the code is the same for all three. Person only
 
 Pairing rules: the scored-distance framings (observation.prompting.SCORED_DISTANCE_FRAMINGS) go only with steer, steer_vel and skills, and those only with them.
 The vel1 and velseq outputs have no person templates, so they go only with a robot framing, and skills only with a person framing. Skills run only in
-rolling_conv episodes at 0.4 s without plan check. The px units need a map.
+rolling_conv episodes at 0.4 s without plan check. The px units need a map. A pace other than cap goes only with a person framing.
 
 The experiment id (the run folder level above the framing) is derived from the settings (Harness.id), in this order:
   ss / rh (single_shot / rolling and rolling_conv), output, units, images, conv (rolling_conv), true_future / constvel_future, then check
-  (2 rounds) or check<N> (another count), then replan<execute_s>s when execute_s is not the output's default (for example
-rh_positions_px_bev_conv, rh_steer_px_bev_conv_true_future_replan1.2s).
+  (2 rounds) or check<N> (another count), then pace_easy / pace_nonumber (pace cap adds nothing), then replan<execute_s>s when execute_s is
+not the output's default (for example rh_positions_px_bev_conv, rh_steer_px_bev_conv_true_future_replan1.2s, rh_skills_px_bev_conv_pace_easy).
 Framing is not in the id: it is the next folder level, <run>/<id>/<framing>/. Each harness writes its settings to
-<run>/<id>/<framing>/harness.json (HARNESS_FILE) when it first runs there.
+<run>/<id>/<framing>/harness.json (HARNESS_FILE) when it first runs there. pace is left out of the stored settings when it is cap, so the
+harness files written before the setting existed still match.
 
 PRESETS are named harnesses for either planned agent: each gives the framing per planned-agent kind. The run command takes preset names,
 picks the framing of the planned agent (a person, or the robot with --robot) and applies --overrides to each of them.
@@ -40,7 +44,7 @@ from pathlib import Path
 
 from traj_gen.harness.episodes import ConversationEpisode, RollingEpisode, SingleShotEpisode
 from traj_gen.harness.experiments import BASELINES, Experiment
-from traj_gen.observation.prompting import FRAMINGS, SCORED_DISTANCE_FRAMINGS
+from traj_gen.observation.prompting import FRAMINGS, PACES, SCORED_DISTANCE_FRAMINGS
 from traj_gen.observation.scene import DT
 from traj_gen.outputs.planner import UNITS
 from traj_gen.outputs.positions import PositionPlanner
@@ -59,6 +63,7 @@ DEFAULT_EXECUTE_S = {"positions": 0.8, "steer": 0.8, "steer_vel": 0.8, "skills":
 # Outputs with templates for one planned-agent kind only: vel1 and velseq (deprecated) have only prompts/output/robot/, skills only
 # prompts/output/human/
 OUTPUT_KIND = {"vel1": "robot", "velseq": "robot", "skills": "human"}
+PACE_IDS = {"cap": None, "easy": "pace_easy", "no_number": "pace_nonumber"}  # the experiment id suffix of each pace
 
 
 @dataclass(frozen=True)
@@ -71,10 +76,11 @@ class Harness:
     prediction: str = "none"
     check: int = 0
     execute_s: float | None = None  # None: the output's default for a rolling episode
+    pace: str = "cap"
 
     def __post_init__(self):
         for name, value, allowed in (("episode", self.episode, EPISODES), ("output", self.output, OUTPUTS), ("units", self.units, UNITS), ("images", self.images, IMAGES),
-                                     ("framing", self.framing, FRAMINGS), ("prediction", self.prediction, PREDICTIONS)):
+                                     ("framing", self.framing, FRAMINGS), ("prediction", self.prediction, PREDICTIONS), ("pace", self.pace, PACES)):
             if value not in allowed:
                 raise ValueError(f"{name}={value!r} is not one of {', '.join(allowed)}")
         if (self.framing in SCORED_DISTANCE_FRAMINGS) != OUTPUTS[self.output].scored_distance_framings:
@@ -85,6 +91,8 @@ class Harness:
         if self.output == "skills" and (self.episode != "rolling_conv" or self.check or self.execute_s not in (None, DEFAULT_EXECUTE_S["skills"])):
             raise ValueError(f"output 'skills' runs only with episode=rolling_conv, check=0 and execute_s={DEFAULT_EXECUTE_S['skills']} (a skill choice every "
                              f"step in one conversation), got episode={self.episode!r}, check={self.check}, execute_s={self.execute_s}")
+        if self.pace != "cap" and self.kind != "human":
+            raise ValueError(f"pace {self.pace!r} is only for a planned person: the robot's prompts state its top speed one way, so pace=cap with the framing {self.framing!r}")
         if self.units == "px" and "bev" not in IMAGES[self.images]:
             raise ValueError(f"units px are pixels of the map, so they need a map: images={self.images!r} has none")
         if isinstance(self.check, bool) or not isinstance(self.check, int) or self.check < 0:
@@ -118,6 +126,8 @@ class Harness:
             parts.append(prediction)
         if self.check:
             parts.append("check" if self.check == 2 else f"check{self.check}")
+        if PACE_IDS[self.pace]:
+            parts.append(PACE_IDS[self.pace])
         if self.execute_s is not None and self.execute_s != DEFAULT_EXECUTE_S[self.output]:
             parts.append(f"replan{self.execute_s:g}s")
         return "_".join(parts)
@@ -126,10 +136,14 @@ class Harness:
         """The Experiment the episodes and planners run (the framing is passed to them separately)."""
         return Experiment(self.id, OUTPUTS[self.output], self.units, IMAGES[self.images], EPISODES[self.episode], self.execute_s,
                           base=self._id("none") if self.prediction == "constvel_future" else None,
-                          true_future=self.prediction == "true_future", check_rounds=self.check)
+                          true_future=self.prediction == "true_future", check_rounds=self.check, pace=self.pace)
 
     def settings(self) -> dict:
-        return asdict(self)
+        """The settings as stored in harness.json: pace only when it is not cap, so the files written before it existed still match."""
+        out = asdict(self)
+        if out["pace"] == "cap":
+            del out["pace"]
+        return out
 
 
 @dataclass(frozen=True)

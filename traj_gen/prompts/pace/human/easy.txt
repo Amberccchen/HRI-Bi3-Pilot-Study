@@ -1,0 +1,1 @@
+Walk at the easy pace you would use walking between stations in a small lab room during a study, not in a hurry. You can walk faster, up to {speed_cap} {unit}/s, when the situation calls for it.
