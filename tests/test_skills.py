@@ -416,17 +416,29 @@ def test_walk_braking_for_a_wall_is_not_counted_as_avoiding():
 
 @pytest.mark.parametrize("start_y, robot_x, side, v0", [(-0.9, -0.3, "right", 1.2), (-1.1, -0.3, "right", 1.3), (-0.9, -0.3, "right", 1.3),
                                                         (-0.9, -0.15, "right", 1.3), (-0.9, 0.3, "left", 1.3), (-0.9, 0.15, "left", 1.3)])
-def test_vo_walker_does_not_sidestep_to_the_wrong_side_of_a_standing_robot(start_y, robot_x, side, v0):
+def test_vo_walker_close_behind_a_standing_robot_off_its_line_gets_past_without_contact(start_y, robot_x, side, v0):
     """A walker close behind a standing robot that sits just off its line on the unchosen side (robot at (-0.3, 0), walker at (0, -0.9)
-    moving (0, 1.2), side "right": the robot must end on the walker's right, so the walker passes left of it). Before the fix, velocities
-    that did not close on the robot were never judged by side, so the walker sidestepped right and walked past with the robot on its left.
-    Checks the robot is on the chosen side along d at the closest approach, and no contact."""
+    moving (0, 1.2), side "right": the robot should end on the walker's right, so the walker would pass left of it). Since a candidate that
+    does not close on the passed agent is never excluded by the side rule (approved by the user on 2026-11-30, open-loop evidence in
+    bi3_skill_gen/full_study/contact_cause/FINDINGS.md, "Walk with avoidance plus the pass side fix"), the walker may sidestep away and pass
+    with the robot on the unchosen side from these starts: collision-freedom comes before the side. Checks that it gets past (the closest
+    approach is inside the run) without contact. test_vo_walker_further_behind_keeps_the_side covers the start from which the side is kept."""
     robot = series((robot_x, 0.0), (0.0, 0.0))
     positions, distances, contact, _ = vo_run([robot], ["robot"], side, start=(0.0, start_y), v0=(0.0, v0), speed=1.0, steps=50, site=SITE)
     k = closest_index(distances)
-    print("VO wrong-side sidestep", start_y, robot_x, side, v0, "closest", distances.min(), "at", k, "contact", contact)
+    print("VO standing robot off the line", start_y, robot_x, side, v0, "closest", distances.min(), "at", k, "contact", contact)
     assert 0 < k < len(distances) - 1
-    assert np.sign(cross(D, robot[k + 1] - positions[k])) == (1 if side == "left" else -1)
+    assert distances.min() > contact
+
+
+def test_vo_walker_further_behind_keeps_the_side():
+    """The case of the test above that starts 1.1 m behind the robot (robot at (-0.3, 0), side "right", 1.3 m/s): from there the walker keeps
+    the chosen side, with the robot on its right along d at the closest approach, and no contact."""
+    robot = series((-0.3, 0.0), (0.0, 0.0))
+    positions, distances, contact, _ = vo_run([robot], ["robot"], "right", start=(0.0, -1.1), v0=(0.0, 1.3), speed=1.0, steps=50, site=SITE)
+    k = closest_index(distances)
+    assert 0 < k < len(distances) - 1
+    assert np.sign(cross(D, robot[k + 1] - positions[k])) == -1
     assert distances.min() > contact
 
 
