@@ -36,7 +36,7 @@ written, marked in the variant column.
 
 Writes into --out: paired_similarity.csv (one row per variant, arm, site and feature or contact), resamples.csv (every resample's W_gen,
 W_real, D and W_direct, for the arms with intervals), plan.json (per site the comparison trials and their draws, and per set of covered
-generation trials its draws, as trial indices; --plan reads it back to reuse the comparison draws), run.json (arms, split, resamples,
+generation trials its draws, as trial indices, which --plan reads back to reuse the comparison draws), run.json (arms, split, resamples,
 seed, exclusions, code commit, trial lists) and paired_similarity.png.
 """
 
@@ -134,6 +134,7 @@ def pile(records: list[dict], feature: str) -> np.ndarray:
 
 
 def direct_w1(first: np.ndarray, second: np.ndarray) -> float:
+    """W1 between two piles (scipy.stats.wasserstein_distance), NaN when either is empty."""
     return wasserstein_distance(first, second) if first.size and second.size else float("nan")
 
 
@@ -144,6 +145,7 @@ def interval(values: np.ndarray) -> tuple[float, float]:
 
 
 def verdict(lo: float, hi: float, feature: str) -> str:
+    """The VERDICTS label for the interval (lo, hi) of D: above 0, below 0 or NOT_DISTINGUISHABLE, "no value" when it is NaN."""
     if np.isnan(lo) or np.isnan(hi):
         return "no value"
     above, below = VERDICTS[CONTACT if feature == CONTACT else "feature"]
@@ -171,8 +173,9 @@ def generation_draws(trial_sizes: list[int], n_resamples: int, seed: list[int]) 
         seed: from trial_set_seed.
 
     Returns:
-        (point uniforms: POINT_DRAWS lists of one (size,) array per trial; draws: (n_resamples, n) trial indices, or (0, n) below
-        MIN_GENERATION_TRIALS; resample uniforms: n_resamples lists of one array per drawn trial).
+        (point uniforms, draws, resample uniforms). Point uniforms are POINT_DRAWS lists of one (size,) array per trial. Draws are the
+        (n_resamples, n) trial indices, or (0, n) below MIN_GENERATION_TRIALS. Resample uniforms are n_resamples lists of one array per
+        drawn trial.
     """
     rng = np.random.default_rng(seed)
     point = [[rng.random(size) for size in trial_sizes] for _ in range(POINT_DRAWS)]
@@ -215,9 +218,10 @@ def score_site(generated: dict[str, dict[str, list[dict]]], real: dict[str, dict
         seed: seed of the generation draws (trial_set_seed).
 
     Returns:
-        (rows, resamples, plan): one row per arm and feature (FEATURE_NAMES, then CONTACT) with "arm", "feature", the counts and VALUES
-        columns, "n_resamples_valid" and "verdict"; {(arm, feature): {"W_gen", "W_real", "D", "W_direct": (B,) arrays}} for the arms with
-        intervals; and {"comparison_trials", "comparison_draws", "generation": [{"trials", "draws"}]} with the draws used.
+        (rows, resamples, plan). rows has one row per arm and feature (FEATURE_NAMES, then CONTACT) with "arm", "feature", the counts and
+        VALUES columns, "n_resamples_valid" and "verdict". resamples is {(arm, feature): {"W_gen", "W_real", "D", "W_direct": (B,)
+        arrays}} for the arms with intervals. plan is {"comparison_trials", "comparison_draws", "generation": [{"trials", "draws"}]}
+        with the draws used.
 
     Raises:
         ValueError when a traversal has no real move, no real contact value or no generated move, or is not in a generation trial.
@@ -332,8 +336,8 @@ def replay_contact(runs: list[Path]) -> dict[str, bool]:
 
 
 def left_out(eps: pd.DataFrame) -> pd.DataFrame:
-    """Per site, the counts of traversals left out of the arm because no sample has a move, by reason (no ok sample: not ok; an ok
-    sample but none reached its goal: goal not reached), and the samples without a move, over every traversal."""
+    """Per site, the counts of traversals left out of the arm because no sample has a move, by reason (not ok: no sample is ok,
+    goal not reached: a sample is ok but none reached its goal), and the samples without a move, over every traversal."""
     has_move = (eps.status == "ok") & eps.move_end_index.notna()
     per_trip = eps.assign(ok=eps.status == "ok", move=has_move).groupby(["site", "trip"])[["ok", "move"]].any()
     per_trip["not_ok"] = ~per_trip.ok
