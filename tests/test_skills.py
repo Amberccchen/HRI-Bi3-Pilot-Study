@@ -14,7 +14,8 @@ from traj_gen.harness.episodes import save_trajectory
 from traj_gen.harness.presets import PRESETS
 from traj_gen.observation.prompting import PromptBuilder
 from traj_gen.observation.scene import Scene, track_motion
-from traj_gen.outputs.skills import FORCE_CONFIG, Config, SidedSocialForce, SocialForce, VO_MARGIN_M, crossing, pass_substeps, side_is_free, turning_sign, vo_pass_substeps, walk_substeps
+from traj_gen.outputs.skills import (FORCE_CONFIG, SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, Config, SidedSocialForce, SocialForce, candidate_velocities, crossing,
+                                     pass_substeps, side_is_free, turning_sign, vo_pass_substeps, walk_substeps)
 
 LAAS_SITE = {**SITE, "footprint_m": [0.668, 0.668]}  # the PR2 at LAAS
 HALF_SIDE = 2.0  # the 3.5 m room: walls 2.0 m from the centre
@@ -172,12 +173,14 @@ def test_a_walker_overtaking_a_laas_robot_moving_away_on_its_line_stays_outside_
 # Velocity obstacle passes
 
 
-def vo_run(others, kinds, side, passed=0, speed=1.0, goal=GOAL, start=WALKER, steps=50, site=LAAS_SITE, sign=0):
-    """The vo_pass_substeps of a person from start to goal past the series others (kinds: "robot" or "human", radii as SkillPlanner builds them):
-    (positions, distances to the passed agent, contact distance of the passed agent, final sign)."""
+def vo_run(others, kinds, side, passed=0, speed=1.0, goal=GOAL, start=WALKER, steps=50, site=LAAS_SITE, sign=0, v0=None):
+    """The vo_pass_substeps of a person from start to goal past the series others (kinds: "robot" or "human", radii as SkillPlanner builds them),
+    starting at v0 (default: speed toward the goal): (positions, distances to the passed agent, contact distance of the passed agent, final sign)."""
     ids = {"robot": "robot", "human": "human1"}
     radii = [pair_distances("human0", ids[k], site)[0] + VO_MARGIN_M[k] for k in kinds]
-    positions, _, sign, distances, _ = vo_pass_substeps(np.array(start, float), np.array(goal, float), speed, others, radii, passed, 0, side, sign, HALF_SIDE, steps)
+    start, goal = np.array(start, float), np.array(goal, float)
+    v0 = speed * (goal - start) / np.linalg.norm(goal - start) if v0 is None else np.array(v0, float)
+    positions, _, sign, distances, _ = vo_pass_substeps(start, v0, goal, speed, others, radii, passed, 0, side, sign, HALF_SIDE, steps)
     return positions, distances, pair_distances("human0", ids[kinds[passed]], site)[0], sign
 
 
@@ -234,16 +237,17 @@ def test_vo_second_agent_is_avoided_while_passing_the_named_one():
 
 
 def test_vo_walker_starting_inside_the_margin_moves_away():
-    """With the goal away from the robot the walker leaves the margin. With the goal beyond the robot the selection rule gives the zero
-    velocity (the closest clear candidate to the preferred velocity), so the walker stands: the distance does not shrink."""
+    """A walker standing inside the margin. With the goal away from the robot it leaves the margin. With the goal beyond the robot the
+    selection rule keeps the zero velocity (the closest clear candidate to the preferred velocity), so the walker stands: the distance does
+    not shrink."""
     robot = series((0.0, 0.0), (0.0, 0.0))
     contact = pair_distances("human0", "robot", LAAS_SITE)[0]
     start = (0.0, -(contact + 0.1))  # outside contact, inside contact + 0.2
     first = np.linalg.norm(np.array(start) - robot[0])
-    _, away, _, _ = vo_run([robot], ["robot"], "left", start=start, goal=(0.0, -1.8), steps=10)
+    _, away, _, _ = vo_run([robot], ["robot"], "left", start=start, goal=(0.0, -1.8), steps=10, v0=(0.0, 0.0))
     print("VO inside margin, goal away: start", first, "after 3 steps", away[2], "after 10", away[-1])
     assert away[0] > first and away[2] > away[0] and away[-1] >= contact + VO_MARGIN_M["robot"] - 0.02
-    _, beyond, _, _ = vo_run([robot], ["robot"], "left", start=start, steps=10)
+    _, beyond, _, _ = vo_run([robot], ["robot"], "left", start=start, steps=10, v0=(0.0, 0.0))
     print("VO inside margin, goal beyond: after 10", beyond[-1])
     assert beyond.min() >= first - 1e-9
 
@@ -254,6 +258,31 @@ def test_vo_walker_stays_inside_the_shrunk_room(side):
     positions, _, _, _ = vo_run([robot], ["robot"], side, start=(1.7, -1.5), goal=(1.7, 1.6), steps=60)
     print("VO walls", side, "max |xy|", np.abs(positions).max())
     assert np.abs(positions).max() <= HALF_SIDE - 0.15 + 1e-9
+
+
+def test_candidates_lie_in_the_admissible_set():
+    """Every candidate is within VO_MAX_ACCEL_M_S2 * SUB_DT of the current velocity and under the cap, and the point of the disc closest to
+    v_pref is among them. Above the cap only slower candidates are kept, down to the largest slowing."""
+    r = VO_MAX_ACCEL_M_S2 * SUB_DT
+    v, v_pref = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    c = candidate_velocities(v, v_pref, 1.3)
+    assert len(c) > 150
+    assert (np.linalg.norm(c - v, axis=1) <= r + 1e-9).all() and (np.linalg.norm(c, axis=1) <= 1.3 + 1e-9).all()
+    toward = v + r * (v_pref - v) / np.linalg.norm(v_pref - v)
+    assert np.isclose(c, toward).all(axis=1).any()
+    fast = candidate_velocities(np.array([1.5, 0.0]), np.array([1.0, 0.0]), 1.0)
+    assert (np.linalg.norm(fast, axis=1) <= 1.5 - r + 1e-9).all() and np.isclose(fast, [1.5 - r, 0.0]).all(axis=1).any()
+
+
+@pytest.mark.parametrize("side", ["left", "right", "in front", "behind"])
+def test_vo_velocity_changes_at_most_the_bound_per_substep(side):
+    robot = series((-1.0, 0.0), (0.3, 0.0)) if side in ("in front", "behind") else series((0.0, 0.0), (0.0, 0.0))
+    v0 = np.array([0.0, 1.0])
+    positions, _, _, _ = vo_run([robot], ["robot"], side, v0=v0, steps=50)
+    v = np.diff(np.vstack([WALKER, positions]), axis=0) / SUB_DT
+    dv = np.linalg.norm(np.diff(np.vstack([v0, v]), axis=0), axis=1)
+    print("VO bound", side, "largest change", dv.max(), "bound", VO_MAX_ACCEL_M_S2 * SUB_DT)
+    assert dv.max() <= VO_MAX_ACCEL_M_S2 * SUB_DT + 1e-9
 
 
 def test_vo_is_deterministic():
