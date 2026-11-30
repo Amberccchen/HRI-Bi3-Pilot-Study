@@ -2,7 +2,9 @@
 
 - walk: toward the goal at the chosen speed, avoiding both other agents with the pass's velocity obstacle and no side (vo_pass_substeps
   with side None), each inflated by WALK_MARGIN_M, the speed capped at the chosen speed, inside the walls. With no agent on a collision
-  course it is a straight line once the walker heads at the goal (the plain walk, walk_substeps).
+  course it is the plain walk (walk_substeps), a straight line once the walker heads at the goal, with two exceptions: a walk entered above
+  the chosen speed slows as fast as the bound allows (candidate_velocities drops faster candidates), and near a wall the walk brakes for it
+  (can_stop_inside).
 - pass: toward the goal at the chosen speed, avoiding both other agents with a velocity obstacle, on the chosen side of the named one
   (vo_pass_substeps), inside the walls. It lasts until another skill is chosen.
 - wait: slow to a stop and stand.
@@ -405,13 +407,15 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
     rule to the bound). With no such target the side is dropped, and with no wall-keeping candidate the one that overshoots the walls least
     is taken. Returns the (n, 2) walker positions, its velocity and the side sign after the last sub-step, the (n,) centre distances to the
     passed agent (with passed None, to the nearer agent) at samples j + 1 .. j + n, 0 (the count of sub-steps without a finite force, kept
-    for the social-force pass's return shape), and the number of sub-steps whose selected velocity differs by more than 1e-9 from the plain
-    walk's from the same state (bounded_toward(v, the preferred velocity), as walk_substeps takes it)."""
+    for the social-force pass's return shape), and the number of avoiding sub-steps: those whose selected velocity differs by more than 1e-9
+    from the plain walk's from the same state (bounded_toward(v, the preferred velocity), as walk_substeps takes it) while the plain walk's
+    velocity is not clear of every inflated radius for VO_HORIZON_S, so the other agents caused the change (not the walls or a speed above
+    the cap)."""
     limit = half_side - PERSON_BODY_RADIUS_M
     cap = min(cap_multiplier * speed, SPEED_CAP_M_S["human"])
     if side in ("left", "right"):
         sign = 1 if side == "left" else -1
-    positions, distances, adjusted, v = [], [], 0, np.asarray(v, float)
+    positions, distances, avoiding, v = [], [], 0, np.asarray(v, float)
     for k in range(n):
         v_pref = preferred_velocity(xy, goal, speed)
         plain = bounded_toward(v, v_pref)
@@ -433,13 +437,15 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
             overshoot = np.abs(xy + SUB_DT * candidates).max(axis=1)
             index = vo_select(candidates, v_pref, ttc, ttc_contact, approach, overshoot <= overshoot.min() + 1e-12)
         v = candidates[index]
-        adjusted += bool(np.abs(v - plain).max() > 1e-9)
+        if np.abs(v - plain).max() > 1e-9:
+            avoiding += any(time_to_collision(xy - p_a, (plain - v_a)[None], radius)[0] <= VO_HORIZON_S
+                            for (p_a, v_a), radius in zip(agents, radii))
         if side in ("in front", "behind") and side_closing[index] and side_lr[index] != 0:
             sign = int(side_lr[index])
         xy = xy + SUB_DT * v
         positions.append(xy)
         distances.append(min(np.linalg.norm(xy - others[a][j + k + 1]) for a in (range(len(others)) if passed is None else [passed])))
-    return np.array(positions), v, sign, np.array(distances), 0, adjusted
+    return np.array(positions), v, sign, np.array(distances), 0, avoiding
 
 
 def bounded_toward(v: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -455,7 +461,8 @@ def walk_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float,
     takes the velocity of the admissible set closest to the preferred velocity (preferred_velocity: speed toward the goal, slowing to stop at
     it), as the pass's selection does with no agent to avoid, so a switch into walk turns and changes speed at most at VO_MAX_ACCEL_M_S2.
     SkillPlanner does not execute it: its walk is vo_pass_substeps with no side, which gives these velocities while no agent is on a
-    collision course. It is the reference for walk_adjusted_substeps. Returns the (n, 2) positions and the final velocity."""
+    collision course, except when entered above the chosen speed or braking near a wall. It is the reference for walk_avoiding_substeps.
+    Returns the (n, 2) positions and the final velocity."""
     positions, v = [], np.asarray(v, float)
     for _ in range(n):
         v = bounded_toward(v, preferred_velocity(xy, goal, speed))
@@ -482,9 +489,9 @@ class SkillPlanner(QueryPlanner):
     the units, and a speed above the person speed cap is cut to it. A pass is executed by a velocity obstacle (vo_pass_substeps) against both
     other agents, each inflated by its VO_MARGIN_M beyond the pair's contact distance as scored (agents.pair_distances, the sum of the two
     body radii). delta_m of a pass is that contact distance and margin_m the margin of the passed agent. A walk is the same velocity obstacle
-    with no side, each agent inflated by WALK_MARGIN_M, the speed capped at the chosen speed. walk_adjusted_substeps in the record of a walk
-    decision counts its sub-steps whose velocity differs from the plain walk's (None for the other skills). The social-force pass is not
-    used."""
+    with no side, each agent inflated by WALK_MARGIN_M, the speed capped at the chosen speed. walk_avoiding_substeps in the record of a walk
+    decision counts its sub-steps whose velocity differs from the plain walk's because the plain walk was on a collision course with an
+    inflated radius (vo_pass_substeps; None for the other skills). The social-force pass is not used."""
 
     name = "skills"
     template = system_template = followup_template = reply_template = "skills"
@@ -578,13 +585,13 @@ class SkillPlanner(QueryPlanner):
             self.sign = 0
         c, xy, goal = self.current, scene.track[-1], scene.goal_xy
         j = SCORED_STEP * (len(scene.track) - 1)  # the series sample at the scene's time
-        nonfinite, walk_adjusted = 0, None  # pass sub-steps without a finite force (always 0 for the velocity obstacle pass)
+        nonfinite, walk_avoiding = 0, None  # pass sub-steps without a finite force (always 0 for the velocity obstacle pass)
         ids = list(self.others.values())
         series = [np.asarray(self.trip["input_tracks_10hz"]["tracks"][a], float)[:, :2] for a in ids]
         contacts = [pair_distances(self.trip["agent"], a, scene.site)[0] for a in ids]
         if c["skill"] == "walk":
             radii = [contact + WALK_MARGIN_M for contact in contacts]
-            substeps, self.velocity, _, _, _, walk_adjusted = vo_pass_substeps(xy, self.velocity, goal, c["speed_m_s"], series, radii, contacts, None,
+            substeps, self.velocity, _, _, _, walk_avoiding = vo_pass_substeps(xy, self.velocity, goal, c["speed_m_s"], series, radii, contacts, None,
                                                                                j, None, 0, room_half_side(scene.site, "human"), SCORED_STEP,
                                                                                cap_multiplier=1.0)
         elif c["skill"] == "wait":
@@ -607,7 +614,7 @@ class SkillPlanner(QueryPlanner):
         self.switches += switched
         self.record = {"options": self.offered, **c, "continued": value["skill"] == "continue", "switched": switched,
                        "turning_side": {1: "left", -1: "right"}.get(self.sign) if c["skill"] == "pass" else None,
-                       "substeps_m": substeps.tolist(), "nonfinite_substeps": nonfinite, "walk_adjusted_substeps": walk_adjusted}
+                       "substeps_m": substeps.tolist(), "nonfinite_substeps": nonfinite, "walk_avoiding_substeps": walk_avoiding}
         return substeps[-1:], np.array([c["requested_m_s"]])
 
     def choice(self, value: dict, scene: Scene) -> dict:
