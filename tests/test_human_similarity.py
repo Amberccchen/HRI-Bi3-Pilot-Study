@@ -1,16 +1,18 @@
 import numpy as np
 import pytest
 
-from metrics.human_similarity import FEATURE_NAMES, STEP_S, encounter_phases, feature_distances, pass_record, trajectory_features
+from metrics.human_similarity import (BREAKDOWN_FEATURE_NAMES, FEATURE_NAMES, INTERACTION_FEATURE_NAMES, STEP_S, encounter_distance, encounter_phases,
+                                     feature_distances, pass_record, trajectory_features)
 from traj_gen.analysis.analyze import move_features
 
 FAR = np.array([100.0, 100.0])  # another agent too far away to matter
+RADII = {"person_radius_m": 0.15, "robot_radius_m": 0.15}  # equal radii: the encounter distance is ENCOUNTER_DISTANCE_M for both agents
 
 
-def features(xy, stratum="all", min_displacement_m=0.15):
+def features(xy, stratum="all", min_displacement_m=0.15, **radii):
     xy = np.asarray(xy, dtype=float)
     far = np.tile(FAR, (len(xy), 1))
-    return trajectory_features(xy, far, far, stratum, "rec", min_displacement_m=min_displacement_m)
+    return trajectory_features(xy, far, far, stratum, "rec", min_displacement_m=min_displacement_m, **radii)
 
 
 def record(stratum="all", trial="rec", **samples):
@@ -144,6 +146,14 @@ def test_moves_of_one_participant_pair_share_a_trial_label_across_controllers():
     assert move_features(trip("cv"), positions, 4)["trial"] == move_features(trip("hst"), positions, 4)["trial"] == ("um", "um1")
 
 
+def test_move_features_has_the_interaction_features_only_with_the_site():
+    trip = {"agent": "human0", "start_goal": "0", "goal": "1", "site": "um", "trial": "um1"}
+    positions = {"human0": walk([0, 0], [1, 0], 6), "robot": np.tile([2.0, 0.5], (6, 1)), "human1": np.tile(FAR, (6, 1))}
+    assert set(move_features(trip, positions, 5)) == {"stratum", "trial", *FEATURE_NAMES}
+    with_site = move_features(trip, positions, 5, {"footprint_m": [0.4, 0.6]})
+    assert {*INTERACTION_FEATURE_NAMES, *BREAKDOWN_FEATURE_NAMES, "pass_robot", "pass_human"} <= set(with_site)
+
+
 def test_reference_pools_several_subsets_per_trial():
     # Trial A has moves at 0, 1 and 2 and the generated set one move, so each of A's draws is one of them: W1 to the
     # real set (all at 0) is 0, 1 or 2. Twenty draws from each of two such trials give 40 pooled draws covering all three.
@@ -199,7 +209,7 @@ def test_interaction_split_assigns_speeds_and_turns_to_the_previous_step():
     xy = np.array([(0, 0), (0.5, 0), (1, 0), (1.5, 0), (2, 0), (2, 0.5), (2, 1), (2, 1.5), (2, 2)], float)
     robot = np.tile([2.6, 0.4], (len(xy), 1))
     far = np.tile(FAR, (len(xy), 1))
-    f = trajectory_features(xy, robot, far, "all", "rec", min_displacement_m=0.15)
+    f = trajectory_features(xy, robot, far, "all", "rec", min_displacement_m=0.15, **RADII)
     np.testing.assert_allclose(f["turning_angle_approach_robot"], [0, 45, 90, 45], atol=1e-9)
     np.testing.assert_allclose(f["turning_angle_after_robot"], [0], atol=1e-9)
     np.testing.assert_allclose(f["speed_approach_robot"], [1.25] * 5)
@@ -209,10 +219,46 @@ def test_interaction_split_assigns_speeds_and_turns_to_the_previous_step():
         assert f[name].size == 0
     np.testing.assert_allclose(f["approach_share_human"], [0.0])
     np.testing.assert_allclose(f["path_efficiency"], [np.sqrt(8) / 4])
+    # The other person is far away, so the approach to either agent is the approach to the robot.
+    np.testing.assert_allclose(f["approach_share"], [5 / 8])
+    np.testing.assert_allclose(f["turning_angle_approach"], [0, 45, 90, 45], atol=1e-9)
+
+
+def test_approach_to_either_agent_is_the_union_of_the_two():
+    # The corner path again, with the robot at (2.6, 0.4) on the approach over steps 0-4 and a standing person at (2.5, 2.6) over
+    # steps 4-7 (closest pass 0.5 m along the second leg, 2.6 m along the first). Every step is on the approach to one of them,
+    # so every turning angle (samples 2-6: 0, 45, 90, 45, 0 deg) is on the approach; the person alone has those of steps 4 and 5.
+    xy = np.array([(0, 0), (0.5, 0), (1, 0), (1.5, 0), (2, 0), (2, 0.5), (2, 1), (2, 1.5), (2, 2)], float)
+    robot, person = np.tile([2.6, 0.4], (len(xy), 1)), np.tile([2.5, 2.6], (len(xy), 1))
+    f = trajectory_features(xy, robot, person, "all", "rec", min_displacement_m=0.15, **RADII)
+    np.testing.assert_allclose(f["approach_share_human"], [0.5])
+    np.testing.assert_allclose(f["turning_angle_approach_human"], [45, 0], atol=1e-9)
+    np.testing.assert_allclose(f["approach_share"], [1.0])
+    np.testing.assert_allclose(f["turning_angle_approach"], [0, 45, 90, 45, 0], atol=1e-9)
+
+
+def test_encounter_distance_keeps_the_gap_between_bodies():
+    # 1 m between two people's centres leaves 0.7 m between their bodies; a robot of radius 0.334 m keeps that gap at 1.184 m.
+    assert encounter_distance(0.15, 0.15) == pytest.approx(1.0)
+    assert encounter_distance(0.15, 0.334) == pytest.approx(1.184)
+    me, robot = walk([0, 0], [1, 0], 25), walk([8.2, 1.1], [-1, 0], 25)  # head on, closest pass 1.1 m between centres
+    far = np.tile(FAR, (25, 1))
+    small = trajectory_features(me, robot, far, "all", "rec", min_displacement_m=0.15, **RADII)
+    large = trajectory_features(me, robot, far, "all", "rec", min_displacement_m=0.15, person_radius_m=0.15, robot_radius_m=0.334)
+    assert small["approach_share_robot"][0] == 0 and not small["pass_robot"]["encounter"]
+    assert large["approach_share_robot"][0] > 0 and large["pass_robot"]["encounter"]
+    np.testing.assert_allclose(large["approach_share"], large["approach_share_robot"])
+
+
+def test_interaction_features_need_both_radii_or_neither():
+    xy = walk([0, 0], [1, 0], 6)
+    assert set(features(xy)) == {"stratum", "trial", *FEATURE_NAMES}
+    with pytest.raises(ValueError, match="both body radii"):
+        features(xy, person_radius_m=0.15)
 
 
 def test_straight_path_is_fully_efficient():
-    f = features(np.c_[np.arange(10) * 0.5, np.zeros(10)])
+    f = features(np.c_[np.arange(10) * 0.5, np.zeros(10)], **RADII)
     np.testing.assert_allclose(f["path_efficiency"], [1.0])
     assert f["pass_robot"] == {"encounter": False, "passed": False, "side": None, "person_first": None}
 
@@ -250,7 +296,9 @@ def test_turning_back_or_stopping_short_is_not_a_pass():
 def test_short_trajectories_give_consistent_interaction_features(n):
     xy = walk([0, 0], [1, 0], n)
     robot = np.tile([1.0, 0.3], (n, 1))
-    f = trajectory_features(xy, robot, robot, "all", "rec", min_displacement_m=0.15)
+    f = trajectory_features(xy, robot, robot, "all", "rec", min_displacement_m=0.15, **RADII)
+    assert f["approach_share"].size == (1 if n > 1 else 0)
+    assert len(f["turning_angle_approach"]) <= max(n - 4, 0)
     for agent in ("robot", "human"):
         for phase in ("approach", "after"):
             assert len(f[f"speed_{phase}_{agent}"]) <= max(n - 2, 0)

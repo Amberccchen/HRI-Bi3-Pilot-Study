@@ -52,7 +52,7 @@ from matplotlib.lines import Line2D
 from metrics.human_similarity import MIN_PERCENTILE_DRAWS, feature_distances, trajectory_features
 from metrics.traj_gen_metrics import METRIC_CLASS, move_end_index
 from preprocessing.bi3_derived import SITES
-from traj_gen.agents import ARRIVAL_RADIUS_M, SPEED_CAP_M_S, agent_kind
+from traj_gen.agents import ARRIVAL_RADIUS_M, PERSON_BODY_RADIUS_M, SPEED_CAP_M_S, agent_kind, body_radius
 from traj_gen.harness.episodes import ANALYSIS_DIR, ConversationEpisode, RollingEpisode, SingleShotEpisode, load_trajectory
 from traj_gen.harness.experiments import BASELINES, Experiment
 from traj_gen.harness.presets import PRESETS, run_experiments
@@ -326,16 +326,19 @@ def overlay_figures(df: pd.DataFrame, run: Path, experiments: list[str], trips: 
         fig.savefig(fig_dir / f"trip_{trip_id}.png", bbox_inches="tight")  # the tight box takes in the legend below the panels and the title
 
 
-def move_features(trip: dict, positions: dict[str, np.ndarray], end: int) -> dict:
-    """trajectory_features of a person's move: positions ({agent id: (T, 2)} from the trip start) up to index end, stratified by (start station, goal station)."""
+def move_features(trip: dict, positions: dict[str, np.ndarray], end: int, site: dict | None = None) -> dict:
+    """trajectory_features of a person's move: positions ({agent id: (T, 2)} from the trip start) up to index end, stratified by (start station, goal station).
+    With the trip's site (site_frames.json), the body radii are given, so the record also has the interaction features."""
     agent = trip["agent"]
     other = next(a for a in positions if a not in (agent, "robot"))
+    radii = {} if site is None else {"person_radius_m": PERSON_BODY_RADIUS_M, "robot_radius_m": body_radius("robot", site)}
     return trajectory_features(positions[agent][: end + 1], positions["robot"][: end + 1], positions[other][: end + 1], (trip["start_goal"], trip["goal"]),
-                               (trip["site"], trip["trial"]), min_displacement_m=TURN_MIN_DISPLACEMENT_M)
+                               (trip["site"], trip["trial"]), min_displacement_m=TURN_MIN_DISPLACEMENT_M, **radii)
 
 
 def real_pool(trips: dict, sites: dict) -> tuple[dict, pd.DataFrame]:
-    """The real moves of the person trips that reach their goal and do not start within the arrival radius, as ({site: {trip id: move features}}, per-site counts of the trips pooled and left out)."""
+    """The real moves of the person trips that reach their goal and do not start within the arrival radius, as ({site: {trip id: move features}}, per-site counts of the trips pooled and left out).
+    The move features include the interaction features (move_features with the site)."""
     radius = ARRIVAL_RADIUS_M["human"]
     pool = {site: {} for site in SITES}
     counts = {site: {"person_trips": 0, "start_inside_arrival_radius": 0, "without_move": 0} for site in SITES}
@@ -353,7 +356,7 @@ def real_pool(trips: dict, sites: dict) -> tuple[dict, pd.DataFrame]:
         if end is None:
             counts[trip["site"]]["without_move"] += 1
         else:
-            pool[trip["site"]][trip["id"]] = move_features(trip, positions, end)
+            pool[trip["site"]][trip["id"]] = move_features(trip, positions, end, sites[trip["site"]])
     table = pd.DataFrame([{"site": site, **c, "pooled_trips": len(pool[site]), "pooled_trials": len({m["trial"] for m in pool[site].values()})}
                           for site, c in counts.items()])
     return pool, table

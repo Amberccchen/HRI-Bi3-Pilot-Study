@@ -8,14 +8,18 @@ The features follow THOR (Rudenko et al., RA-L 2020): speed per step, the absolu
 consecutive 0.8 s displacements, the trajectory's minimum distance to the robot, and its minimum distance to
 the other person. Distances are between body centres.
 
-The interaction features (INTERACTION_FEATURE_NAMES) describe how the person moves around the robot and the other
-person. A step is on the approach to an agent when the two close on each other and their predicted closest pass (the
-minimal predicted distance of Olivier et al., Gait Posture 2012, with both keeping their velocities) is under
-ENCOUNTER_DISTANCE_M within ENCOUNTER_HORIZON_S. Speed and turning are then split by whether the previous step was on
-the approach, or within ENCOUNTER_HORIZON_S after an approach ended, so that the split rests on the prediction before the
-person's response and not on the response itself. Path efficiency (OpenTraj, Amirian et al., ACCV 2020) is the
-straight-line distance over the path length. Each record also describes the pass of each agent (pass_record): the
-side it was passed on and, at a crossing, who went first (Olivier et al., Gait Posture 2013).
+The interaction features describe how the person moves around the robot and the other person, and need the body radii.
+A step is on the approach to an agent when the two close on each other and their predicted closest pass (the minimal
+predicted distance of Olivier et al., Gait Posture 2012, with both keeping their velocities) leaves less than
+ENCOUNTER_DISTANCE_M minus two person radii between the bodies, within ENCOUNTER_HORIZON_S. Between two people this is
+ENCOUNTER_DISTANCE_M between centres, and a larger robot is approached from further away. The scored interaction features
+(INTERACTION_FEATURE_NAMES) treat the robot and the other person alike: the share of steps on the approach to either, and
+the turning angles classed by whether the previous step was on such an approach, so that the class rests on the
+prediction before the person's response and not on the response itself. The breakdown features (BREAKDOWN_FEATURE_NAMES)
+split these by agent, add speed and the ENCOUNTER_HORIZON_S after an approach ends, and path efficiency (OpenTraj,
+Amirian et al., ACCV 2020), the straight-line distance over the path length. Each record also describes the pass of
+each agent (pass_record): the side it was passed on and, at a crossing, who went first (Olivier et al., Gait Posture
+2013).
 
 Two sets are compared per feature by the Wasserstein-1 distance (W1) in the feature's units. Each W1 comes
 with a bootstrap interval over trajectories and with a real-against-real reference: the W1 of a random subset of
@@ -38,8 +42,8 @@ from preprocessing.bi3_derived import TRIP_HZ
 STEP_S = 1 / TRIP_HZ  # sampling interval of every input track, s
 TURN_WINDOW_STEPS = 2  # turning angles compare displacements over 2 steps, 0.8 s
 FEATURE_NAMES = ("speed", "turning_angle", "min_distance_robot", "min_distance_human")
-# Walkers adapt their path only when the predicted closest pass is under about 1 m (Olivier et al. 2012), and interaction fades
-# beyond a time to collision of about 3 s (Karamouzas, Skinner and Guy, PRL 2014).
+# Walkers adapt their path only when the predicted closest pass between two people's centres is under about 1 m (Olivier et al. 2012),
+# and interaction fades beyond a time to collision of about 3 s (Karamouzas, Skinner and Guy, PRL 2014).
 ENCOUNTER_DISTANCE_M = 1.0
 ENCOUNTER_HORIZON_S = 3.0
 # Who passes first is read only at a crossing: the passed agent moves at least this fast and the two headings meet at an angle in
@@ -47,22 +51,30 @@ ENCOUNTER_HORIZON_S = 3.0
 CROSSING_MIN_SPEED_M_S = 0.2
 CROSSING_ANGLES_DEG = (45.0, 135.0)
 OTHER_AGENTS = ("robot", "human")  # key suffixes: the robot and the other person
-INTERACTION_FEATURE_NAMES = ("path_efficiency",
-                             *(f"approach_share_{a}" for a in OTHER_AGENTS),
-                             *(f"{q}_{phase}_{a}" for a in OTHER_AGENTS for phase in ("approach", "after") for q in ("speed", "turning_angle")))
+INTERACTION_FEATURE_NAMES = ("approach_share", "turning_angle_approach")  # the robot and the other person alike
+BREAKDOWN_FEATURE_NAMES = ("path_efficiency",
+                           *(f"approach_share_{a}" for a in OTHER_AGENTS),
+                           *(f"{q}_{phase}_{a}" for a in OTHER_AGENTS for phase in ("approach", "after") for q in ("speed", "turning_angle")))
 
 
-def encounter_phases(xy, other_xy):
+def encounter_distance(person_radius_m, other_radius_m):
+    """Centre distance (m) under which a predicted pass of another agent is an encounter: ENCOUNTER_DISTANCE_M between two people's
+    centres, kept as the gap between the bodies for an agent of another radius."""
+    return ENCOUNTER_DISTANCE_M + other_radius_m - person_radius_m
+
+
+def encounter_phases(xy, other_xy, pass_distance_m=ENCOUNTER_DISTANCE_M):
     """Steps of a trajectory on the approach to another agent and after an approach.
 
     Args:
         xy: (T, 2) positions of the person, metres, every STEP_S seconds.
         other_xy: (T, 2) positions of the other agent at the same times.
+        pass_distance_m: centre distance under which a predicted pass counts (encounter_distance).
 
     Returns:
         (approach, after), each (T-1,) bool, entry i for the step from sample i to i+1. A step is on the approach when, with the
         velocities of the step (forward differences), the two close on each other and their closest pass, between centres, is
-        under ENCOUNTER_DISTANCE_M and at most ENCOUNTER_HORIZON_S ahead. A step is after an approach when it is not on one and
+        under pass_distance_m and at most ENCOUNTER_HORIZON_S ahead. A step is after an approach when it is not on one and
         starts less than ENCOUNTER_HORIZON_S after the first step off an approach.
     """
     relative = other_xy[:-1] - xy[:-1]
@@ -71,7 +83,7 @@ def encounter_phases(xy, other_xy):
     squared = np.sum(closing_velocity**2, axis=1)
     t_closest = np.where(rate < 0, -rate / np.where(rate < 0, squared, 1.0), 0.0)
     closest = np.linalg.norm(relative + closing_velocity * t_closest[:, None], axis=1)
-    approach = (rate < 0) & (t_closest <= ENCOUNTER_HORIZON_S) & (closest < ENCOUNTER_DISTANCE_M)
+    approach = (rate < 0) & (t_closest <= ENCOUNTER_HORIZON_S) & (closest < pass_distance_m)
     after = np.zeros_like(approach)
     window = int(np.ceil(ENCOUNTER_HORIZON_S / STEP_S - 1e-9))
     for first_off in np.flatnonzero(approach[:-1] & ~approach[1:]) + 1:
@@ -79,12 +91,13 @@ def encounter_phases(xy, other_xy):
     return approach, after & ~approach
 
 
-def pass_record(xy, other_xy):
+def pass_record(xy, other_xy, pass_distance_m=ENCOUNTER_DISTANCE_M):
     """How the person passed another agent.
 
     Args:
         xy: (T, 2) positions of the person, metres, every STEP_S seconds.
         other_xy: (T, 2) positions of the other agent at the same times.
+        pass_distance_m: centre distance under which a predicted pass counts as an encounter (encounter_distance).
 
     Returns:
         dict with "encounter" (some step is on the approach, encounter_phases), "passed" (the distance is smallest at an inner
@@ -95,7 +108,7 @@ def pass_record(xy, other_xy):
         along its heading at the closest sample, False when behind; None unless passed at a crossing, CROSSING_MIN_SPEED_M_S and
         CROSSING_ANGLES_DEG).
     """
-    approach, _ = encounter_phases(xy, other_xy)
+    approach, _ = encounter_phases(xy, other_xy, pass_distance_m)
     out = {"encounter": bool(approach.any()), "passed": False, "side": None, "person_first": None}
     distance = np.linalg.norm(other_xy - xy, axis=1)
     k = int(np.argmin(distance))
@@ -118,7 +131,7 @@ def pass_record(xy, other_xy):
     return out
 
 
-def trajectory_features(xy, robot_xy, other_human_xy, stratum, trial, *, min_displacement_m):
+def trajectory_features(xy, robot_xy, other_human_xy, stratum, trial, *, min_displacement_m, person_radius_m=None, robot_radius_m=None):
     """Per-feature samples of one trajectory.
 
     Args:
@@ -131,20 +144,30 @@ def trajectory_features(xy, robot_xy, other_human_xy, stratum, trial, *, min_dis
             `feature_distances` draws reference sets by.
         min_displacement_m: a turning angle is kept only when both of its 0.8 s displacements are at least
             this long. Shorter displacements are near-stationary and their direction is noise.
+        person_radius_m, robot_radius_m: body radii (m) of a person and of the robot. Given both, the record also has the
+            interaction features; given neither, only FEATURE_NAMES.
 
     Returns:
         dict with "stratum", "trial" and one sample array per name in FEATURE_NAMES: "speed" (T-1,) in m/s,
         "turning_angle" (K,) in degrees in [0, 180] with K <= T-4, "min_distance_robot" (1,) and
-        "min_distance_human" (1,) in metres. Also one per name in INTERACTION_FEATURE_NAMES: "path_efficiency" (1,),
-        the straight-line distance from the first to the last position over the path length (empty for a path of length 0);
-        "approach_share_<agent>" (1,), the share of steps on the approach to the agent (encounter_phases); and
+        "min_distance_human" (1,) in metres. With the radii, also one per name in INTERACTION_FEATURE_NAMES and
+        BREAKDOWN_FEATURE_NAMES. An approach is encounter_phases with the agent's encounter_distance. "approach_share" (1,)
+        is the share of steps on the approach to the robot or the other person, and "turning_angle_approach" the turning
+        angles whose class step is on such an approach: the turning angle at sample c is classed by step c-1, the last step
+        of its incoming displacement. Per agent ("robot" or "human", the other person): "approach_share_<agent>" (1,) and
         "speed_<phase>_<agent>" and "turning_angle_<phase>_<agent>", the speeds and turning angles classed as on the
-        approach (phase "approach") or after an approach (phase "after"): the speed of step i by step i-1, and the turning
-        angle at sample c by step c-1, the last step of its incoming displacement. Agent is "robot" or "human" (the other
-        person). And "pass_robot" and "pass_human", each a pass_record.
+        approach to that agent (phase "approach") or after an approach to it (phase "after"), the speed of step i by step
+        i-1. "path_efficiency" (1,) is the straight-line distance from the first to the last position over the path length
+        (empty for a path of length 0). And "pass_robot" and "pass_human", each a pass_record. A share is empty for a
+        trajectory of one sample.
+
+    Raises:
+        ValueError: min_displacement_m not positive, tracks of different lengths, or only one of the two radii given.
     """
     if min_displacement_m <= 0:
         raise ValueError(f"min_displacement_m must be positive, got {min_displacement_m}")
+    if (person_radius_m is None) != (robot_radius_m is None):
+        raise ValueError(f"give both body radii or neither, got person {person_radius_m} and robot {robot_radius_m}")
     # A (1, 2) track of another agent would broadcast against xy without an error.
     if not len(xy) == len(robot_xy) == len(other_human_xy):
         raise ValueError(
@@ -163,7 +186,6 @@ def trajectory_features(xy, robot_xy, other_human_xy, stratum, trial, *, min_dis
     dot = np.sum(incoming * outgoing, axis=1)
     every_angle = np.degrees(np.abs(np.arctan2(cross, dot)))  # entry j at sample j + window
 
-    path_length = np.linalg.norm(np.diff(xy, axis=0), axis=1).sum()
     out = {
         "stratum": stratum,
         "trial": trial,
@@ -171,16 +193,31 @@ def trajectory_features(xy, robot_xy, other_human_xy, stratum, trial, *, min_dis
         "turning_angle": every_angle[moving],
         "min_distance_robot": np.array([np.linalg.norm(xy - robot_xy, axis=1).min()]),
         "min_distance_human": np.array([np.linalg.norm(xy - other_human_xy, axis=1).min()]),
-        "path_efficiency": np.array([np.linalg.norm(xy[-1] - xy[0]) / path_length]) if path_length > 0 else np.empty(0),
     }
-    for name, other in (("robot", robot_xy), ("human", other_human_xy)):
-        phases = dict(zip(("approach", "after"), encounter_phases(xy, other)))
-        out[f"approach_share_{name}"] = np.array([phases["approach"].mean()]) if len(phases["approach"]) else np.empty(0)
+    if person_radius_m is None:
+        return out
+
+    def share(steps):
+        return np.array([steps.mean()]) if len(steps) else np.empty(0)
+
+    def classed_angles(steps):
+        # The angle at sample j + window belongs to the step from j + window - 1 to j + window.
+        return every_angle[moving & steps[window - 1:window - 1 + len(every_angle)]]
+
+    path_length = np.linalg.norm(np.diff(xy, axis=0), axis=1).sum()
+    out["path_efficiency"] = np.array([np.linalg.norm(xy[-1] - xy[0]) / path_length]) if path_length > 0 else np.empty(0)
+    any_approach = np.zeros(len(speed), dtype=bool)
+    for name, other, radius in (("robot", robot_xy, robot_radius_m), ("human", other_human_xy, person_radius_m)):
+        distance = encounter_distance(person_radius_m, radius)
+        phases = dict(zip(("approach", "after"), encounter_phases(xy, other, distance)))
+        any_approach |= phases["approach"]
+        out[f"approach_share_{name}"] = share(phases["approach"])
         for phase, steps in phases.items():
             out[f"speed_{phase}_{name}"] = speed[1:][steps[:-1]]
-            # The angle at sample j + window belongs to the step from j + window - 1 to j + window.
-            out[f"turning_angle_{phase}_{name}"] = every_angle[moving & steps[window - 1:window - 1 + len(every_angle)]]
-        out[f"pass_{name}"] = pass_record(xy, other)
+            out[f"turning_angle_{phase}_{name}"] = classed_angles(steps)
+        out[f"pass_{name}"] = pass_record(xy, other, distance)
+    out["approach_share"] = share(any_approach)
+    out["turning_angle_approach"] = classed_angles(any_approach)
     return out
 
 

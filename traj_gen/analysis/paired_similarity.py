@@ -34,15 +34,20 @@ the two rates, and D their difference.
 --exclude-generation-trials drops the listed trials' traversals from every arm, the comparison set unchanged. Both variants are
 written, marked in the variant column.
 
---interaction-features adds the interaction features of human_similarity (INTERACTION_FEATURE_NAMES: path efficiency, the share of
-steps on the approach to each agent, and speed and turning on and after an approach) as further feature rows under the same draws, and
-writes pass_agreement.csv: how often the generated person passed the robot and the other person on the same side, and at a crossing in
-the same order, as the real person of the traversal (pass_agreement).
+--interaction-features adds the interaction features of human_similarity as further feature rows under the same draws: the scored
+ones (INTERACTION_FEATURE_NAMES: the share of steps on the approach to the robot or the other person, and turning on such an approach)
+and the breakdown (BREAKDOWN_FEATURE_NAMES: the same per agent, speed, the 3 s after an approach, and path efficiency). It also writes
+pass_agreement.csv: how often the generated person passed the robot and the other person on the same side, and at a crossing in the
+same order, as the real person of the traversal (pass_agreement).
+
+The figure shows the features of the main comparison (MAIN_FEATURES), whose rows are W1 differences against the comparison set. The
+contact row and the breakdown rows are in the table only.
 
 Writes into --out: paired_similarity.csv (one row per variant, arm, site and feature or contact), resamples.csv (every resample's W_gen,
 W_real, D and W_direct, for the arms with intervals), plan.json (per site the comparison trials and their draws, and per set of covered
 generation trials its draws, as trial indices, which --plan reads back to reuse the comparison draws), run.json (arms, split, resamples,
-seed, exclusions, features, code commit, trial lists), paired_similarity.png, and with --interaction-features pass_agreement.csv.
+seed, exclusions, features, code commit, trial lists), paired_similarity.png (MAIN_FEATURES), and with --interaction-features
+pass_agreement.csv.
 """
 
 import argparse
@@ -57,7 +62,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from scipy.stats import wasserstein_distance
 
-from metrics.human_similarity import FEATURE_NAMES, INTERACTION_FEATURE_NAMES, OTHER_AGENTS
+from metrics.human_similarity import BREAKDOWN_FEATURE_NAMES, FEATURE_NAMES, INTERACTION_FEATURE_NAMES, OTHER_AGENTS
 from preprocessing.bi3_derived import SITES
 from traj_gen.analysis.analyze import INK, move_features, real_pool, style
 from traj_gen.harness.episodes import ANALYSIS_DIR, RUN_CONFIG, TEST_TRIPS, load_trajectory
@@ -72,12 +77,16 @@ RESAMPLES = 1000      # default number of paired resamples
 # interval would leave out the variation between traversals and between pairs. Such arms get point values only.
 MIN_GENERATION_TRIALS = 5
 CONTACT = "contact"
-PANELS_PER_ROW = 5  # figure panels per row, so that the interaction features wrap onto further rows
+MAIN_FEATURES = (*FEATURE_NAMES, *INTERACTION_FEATURE_NAMES)  # the features the figure shows
+PANELS_PER_ROW = 6  # figure panels per row, so that more features wrap onto further rows
 ALL_TRIALS = "all generation trials"
-UNITS = {"speed": "m/s", "turning_angle": "deg", "min_distance_robot": "m", "min_distance_human": "m", "path_efficiency": "ratio",
+UNITS = {"speed": "m/s", "turning_angle": "deg", "min_distance_robot": "m", "min_distance_human": "m",
+         "approach_share": "share of steps", "turning_angle_approach": "deg", "path_efficiency": "ratio",
          **{f"approach_share_{a}": "share of steps" for a in OTHER_AGENTS},
          **{f"{q}_{phase}_{a}": unit for a in OTHER_AGENTS for phase in ("approach", "after") for q, unit in (("speed", "m/s"), ("turning_angle", "deg"))}}
-PANELS = {**{f: f"{f.replace('_', ' ')} ({u})" for f, u in UNITS.items()}, CONTACT: "contact rate"}
+PANELS = {**{f: f"{f.replace('_', ' ')} ({u})" for f, u in UNITS.items()},
+          "approach_share": "share of steps on the approach to the robot or the other person",
+          "turning_angle_approach": "turning on the approach to the robot or the other person (deg)", CONTACT: "contact rate"}
 VERDICTS = {"feature": ("farther than real", "closer than real"), CONTACT: ("higher than real", "lower than real")}
 NOT_DISTINGUISHABLE = "not distinguishable"
 COUNTS = ["n_paired_traversals", "n_generation_trials", "n_comparison_trials", "n_comparison_moves", "n_left_out_not_ok", "n_left_out_goal_not_reached",
@@ -225,8 +234,8 @@ def score_site(generated: dict[str, dict[str, list[dict]]], real: dict[str, dict
             comparison trials, whatever the arms. Every traversal must be in a generation trial, and an arm may cover only some of them.
         comparison_resamples: (B, n comparison trials) indices of the comparison trials drawn in each resample (comparison_draws).
         seed: seed of the generation draws (trial_set_seed).
-        features: the trajectory_features names to score: FEATURE_NAMES, the default that every earlier caller gets, with or without
-            INTERACTION_FEATURE_NAMES.
+        features: the trajectory_features names to score: FEATURE_NAMES, the default that every earlier caller gets, or with
+            INTERACTION_FEATURE_NAMES and BREAKDOWN_FEATURE_NAMES (records with the interaction features, move_features with the site).
 
     Returns:
         (rows, resamples, plan). rows has one row per arm and feature (features, then CONTACT) with "arm", "feature", the counts and
@@ -428,23 +437,26 @@ def left_out(eps: pd.DataFrame) -> pd.DataFrame:
     return counts.rename(columns=lambda c: f"n_{'' if c == 'samples_without_move' else 'left_out_'}{c}").astype(int)
 
 
-def generated_moves(eps: pd.DataFrame, trips: dict) -> dict[str, dict[str, list[dict]]]:
-    """{site: {trip id: records}}: move_features of every episode with a move, plus its "contact" (contact_events > 0)."""
+def generated_moves(eps: pd.DataFrame, trips: dict, sites: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """{site: {trip id: records}}: move_features of every episode with a move, plus its "contact" (contact_events > 0). With the site
+    frames (site_frames.json), the records also have the interaction features."""
     moves = {}
     for r in eps[(eps.status == "ok") & eps.move_end_index.notna()].itertuples():
-        record = move_features(trips[r.trip], load_trajectory(r.run / r.folder)[1], int(r.move_end_index))
+        site = None if sites is None else sites[r.site]
+        record = move_features(trips[r.trip], load_trajectory(r.run / r.folder)[1], int(r.move_end_index), site)
         moves.setdefault(r.site, {}).setdefault(r.trip, []).append({**record, "contact": bool(r.contact_events > 0)})
     return moves
 
 
 def figure(table: pd.DataFrame, path: Path) -> None:
-    """One panel per feature and contact, a row per site (wrapped onto further rows past PANELS_PER_ROW panels), a marker per arm at D
-    with its 95% resampling interval (none for an arm with too few generation trials). With an exclusion variant, its markers are
-    hollow and drawn just below."""
+    """One panel per feature of MAIN_FEATURES in the table, a row per site (wrapped onto further rows past PANELS_PER_ROW panels), a
+    marker per arm at D with its 95% resampling interval (none for an arm with too few generation trials). With an exclusion variant,
+    its markers are hollow and drawn just below. The contact and breakdown rows are left out: contact is a difference of rates on the
+    same traversals, not of W1 to the comparison set."""
     arms = list(dict.fromkeys(table.arm))
     sites = list(dict.fromkeys(table.site))
     variants = list(dict.fromkeys(table.variant))
-    features = list(dict.fromkeys(table.feature))
+    features = [f for f in dict.fromkeys(table.feature) if f in MAIN_FEATURES]
     columns = min(len(features), PANELS_PER_ROW)
     rows_per_site = -(-len(features) // columns)
     fig = Figure(figsize=(3.0 * columns, 0.8 + (0.4 * len(arms) + 0.6) * len(sites) * rows_per_site), dpi=150, layout="constrained")
@@ -466,8 +478,7 @@ def figure(table: pd.DataFrame, path: Path) -> None:
                     ax.plot(row.D, y, "o", ms=6, color=INK, mfc=INK if v == 0 else "white", mew=1.5)
             ax.set_yticks(range(len(arms)), arms)
             ax.tick_params(labelbottom=True)
-            difference = "generated minus real rate" if f == CONTACT else "generated W1 minus real W1\nto the comparison set"
-            style(ax, f"{difference} ({UNITS[f]})" if f in UNITS else difference)
+            style(ax, f"generated W1 minus real W1\nto the comparison set ({UNITS[f]})")
             ax.set_title(f"{site}: {PANELS[f]}", loc="left", fontsize=10, color=INK)
     grid[0][0].set_ylim(len(arms) - 0.5, -0.5)
     if len(variants) > 1:
@@ -487,7 +498,8 @@ def main() -> None:
     parser.add_argument("--plan", type=Path, help="plan.json of an earlier output: reuse its comparison draws (and their number of resamples)")
     parser.add_argument("--exclude-generation-trials", default="", help="comma-separated trial names, e.g. laas18,um13")
     parser.add_argument("--interaction-features", action="store_true",
-                        help="also score INTERACTION_FEATURE_NAMES and write pass_agreement.csv (passing side and crossing order against the real person)")
+                        help="also score INTERACTION_FEATURE_NAMES and BREAKDOWN_FEATURE_NAMES and write pass_agreement.csv (passing side and "
+                             "crossing order against the real person)")
     args = parser.parse_args()
     arms = json.loads(args.arms.read_text())
     split = json.loads(args.split.read_text())["sites"]
@@ -505,10 +517,10 @@ def main() -> None:
             raise ValueError(f"arm {arm} has episodes of trips not in the trips folder {trips_dirs}")
     trial_of = {t: trips[t]["trial"] for t in trips}
     check_split({arm: set(eps.trip) for arm, eps in episodes.items()}, trial_of, [c for s in split.values() for c in s["comparison_trials"]])
-    moves = {arm: generated_moves(eps, trips) for arm, eps in episodes.items()}
+    moves = {arm: generated_moves(eps, trips, sites) for arm, eps in episodes.items()}
     contact = {arm: replay_contact(list(dict.fromkeys(Path(spec["run"]) for spec in specs))) for arm, specs in arms.items()}
     variants = {ALL_TRIALS: frozenset()} | ({f"excluding {', '.join(sorted(excluded))}": excluded} if excluded else {})
-    features = (*FEATURE_NAMES, *INTERACTION_FEATURE_NAMES) if args.interaction_features else FEATURE_NAMES
+    features = (*MAIN_FEATURES, *BREAKDOWN_FEATURE_NAMES) if args.interaction_features else FEATURE_NAMES
     rows, resample_rows, pass_rows, plan = [], [], [], {"seed": args.seed, "resamples": None, "sites": {}}
     for variant, dropped in variants.items():
         counts = {arm: left_out(eps[~eps.trip.map(trial_of).isin(dropped)]) for arm, eps in episodes.items()}
