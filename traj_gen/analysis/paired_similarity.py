@@ -86,7 +86,7 @@ UNITS = {"speed": "m/s", "turning_angle": "deg", "min_distance_robot": "m", "min
          **{f"{q}_{phase}_{a}": unit for a in OTHER_AGENTS for phase in ("approach", "after") for q, unit in (("speed", "m/s"), ("turning_angle", "deg"))}}
 PANELS = {**{f: f"{f.replace('_', ' ')} ({u})" for f, u in UNITS.items()},
           "approach_share": "time on near-collision course\n(share of steps)",
-          "turning_angle_approach": "turning on the approach to the\nrobot or the other person (deg)", CONTACT: "contact rate"}
+          "turning_angle_approach": "turning on near-collision\ncourse (deg)", CONTACT: "contact rate"}
 VERDICTS = {"feature": ("farther than real", "closer than real"), CONTACT: ("higher than real", "lower than real")}
 NOT_DISTINGUISHABLE = "not distinguishable"
 COUNTS = ["n_paired_traversals", "n_generation_trials", "n_comparison_trials", "n_comparison_moves", "n_left_out_not_ok", "n_left_out_goal_not_reached",
