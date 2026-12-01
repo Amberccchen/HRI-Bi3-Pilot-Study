@@ -2,13 +2,15 @@
 baselines without a model.
 
 A model experiment is built from harness settings (harness.presets.Harness.experiment), whose id it carries. The baselines (BASELINES:
-straight and replay) are fixed experiments, chosen by name on the command line, each in its own run folder level <run>/<id>/.
+straight, replay and velocity_obstacle) are fixed experiments, chosen by name on the command line, each in its own run folder level <run>/<id>/.
+velocity_obstacle (the skills arm's walk skill at the straight-line speed, closed loop) is for a planned person only (BASELINE_KINDS).
 """
 
 from dataclasses import dataclass
 
-from traj_gen.harness.episodes import BaselineEpisode
-from traj_gen.outputs.baselines import ReplayPlanner, StraightPlanner
+from traj_gen.harness.episodes import BaselineEpisode, ClosedLoopBaselineEpisode
+from traj_gen.observation.scene import DT
+from traj_gen.outputs.baselines import ReplayPlanner, StraightPlanner, VelocityObstacleWalkPlanner
 from traj_gen.outputs.planner import QueryPlanner
 
 
@@ -36,4 +38,7 @@ class Experiment:
 
 
 BASELINES = {e.id: e for e in (Experiment("straight", StraightPlanner, None, (), BaselineEpisode, None),
-                               Experiment("replay", ReplayPlanner, None, (), BaselineEpisode, None))}
+                               Experiment("replay", ReplayPlanner, None, (), BaselineEpisode, None),
+                               Experiment("velocity_obstacle", VelocityObstacleWalkPlanner, None, (), ClosedLoopBaselineEpisode, DT))}
+# The planned-agent kinds each baseline runs for. velocity_obstacle executes the person walk skill.
+BASELINE_KINDS = {"straight": ("robot", "human"), "replay": ("robot", "human"), "velocity_obstacle": ("human",)}

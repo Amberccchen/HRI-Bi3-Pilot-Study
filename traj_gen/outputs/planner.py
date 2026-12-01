@@ -13,7 +13,7 @@ converted back to metres through them.
   the steer prompts (outputs.steer.SteerPlanner).
 - steer_vel: steps [turn rate, speed], each held for the step along a circular arc, cut to the agent's limits, with the steer prompts
   (outputs.steer.SteerVelocityPlanner).
-- StraightPlanner, ReplayPlanner: no model, so the baselines go through the same episode,
+- StraightPlanner, ReplayPlanner, VelocityObstacleWalkPlanner: no model, so the baselines go through the same episode,
   metric and saving code as the model conditions (outputs.baselines).
 
 positions() also returns the raw per-step speeds of the reply (before limiting) for the

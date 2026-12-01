@@ -271,8 +271,8 @@ class SingleShotEpisode(Episode):
         self.execute(self.plan(value, scene, None))
 
 
-class BaselineEpisode(SingleShotEpisode):
-    """No model: the planner's positions are executed as they are, in one folder per trip."""
+class BaselineFolders:
+    """The layout of the baselines without a model: one condition, (None, None, 0), in one folder per trip, <run>/<id>/<trip>/."""
 
     @classmethod
     def folder_for(cls, run, exp_id, trip_id, framing, thinking, sample) -> Path:
@@ -282,16 +282,24 @@ class BaselineEpisode(SingleShotEpisode):
     def conditions(cls, framings, thinkings, samples: int):
         return [(None, None, 0)]
 
+
+class BaselineEpisode(BaselineFolders, SingleShotEpisode):
+    """No model: the planner's positions are executed as they are, in one folder per trip."""
+
     def run(self) -> None:
         self.execute(self.plan(None, self.scene(), None))
 
 
 class RollingEpisode(Episode):
+    def decide(self, scene: Scene):
+        """The reply to execute from the scene: the model's, None when it stays invalid."""
+        return self.query(scene, retries=1)
+
     def run(self) -> None:
         steps = round(self.exp.execute_s / DT)
         while True:
             scene = self.scene()
-            value = self.query(scene, retries=1)
+            value = self.decide(scene)
             if value is None:
                 self.status = "invalid_reply"
                 return
@@ -312,3 +320,14 @@ class ConversationEpisode(RollingEpisode):
             self.chat, turn = super().open_turn(scene)
             return self.chat, turn
         return self.chat, self.chat.client.builder.followup(scene, self.exp.execute_s)
+
+
+class ClosedLoopBaselineEpisode(BaselineFolders, RollingEpisode):
+    """No model, closed loop: a rolling episode whose decision every execute_s is the planner's own from the scene (its positions get no
+    reply), in one folder per trip. Used by the velocity_obstacle baseline."""
+
+    NO_REPLY = {}  # the value passed to the planner in place of a reply
+
+    def decide(self, scene: Scene):
+        return self.NO_REPLY
+
