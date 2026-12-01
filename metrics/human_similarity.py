@@ -60,7 +60,7 @@ BREAKDOWN_FEATURE_NAMES = ("path_efficiency",
 def encounter_distance(person_radius_m, other_radius_m):
     """Centre distance (m) under which a predicted pass of another agent is an encounter: ENCOUNTER_DISTANCE_M between two people's
     centres, kept as the gap between the bodies for an agent of another radius."""
-    return ENCOUNTER_DISTANCE_M + other_radius_m - person_radius_m
+    return ENCOUNTER_DISTANCE_M + (other_radius_m - person_radius_m)  # exactly ENCOUNTER_DISTANCE_M for equal radii
 
 
 def encounter_phases(xy, other_xy, pass_distance_m=ENCOUNTER_DISTANCE_M):

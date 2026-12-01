@@ -239,7 +239,7 @@ def test_approach_to_either_agent_is_the_union_of_the_two():
 
 def test_encounter_distance_keeps_the_gap_between_bodies():
     # 1 m between two people's centres leaves 0.7 m between their bodies; a robot of radius 0.334 m keeps that gap at 1.184 m.
-    assert encounter_distance(0.15, 0.15) == pytest.approx(1.0)
+    assert encounter_distance(0.15, 0.15) == 1.0  # exactly, so the classification between two people is unchanged
     assert encounter_distance(0.15, 0.334) == pytest.approx(1.184)
     me, robot = walk([0, 0], [1, 0], 25), walk([8.2, 1.1], [-1, 0], 25)  # head on, closest pass 1.1 m between centres
     far = np.tile(FAR, (25, 1))
