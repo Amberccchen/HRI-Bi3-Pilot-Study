@@ -328,6 +328,29 @@ def walk_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float,
     return np.array(positions), v
 
 
+def skill_others(trip: dict) -> dict[str, str]:
+    """The other agents of a trip as the skills read them: reply agent name (REPLY_AGENTS) -> agent id, in the trip's track order."""
+    return {REPLY_AGENTS[agent_kind(a)]: a for a in trip["tracks"] if a != trip["agent"]}
+
+
+def other_inputs(trip: dict, ids: list[str], site: dict) -> tuple[list[np.ndarray], list[float]]:
+    """The (N, 2) 10 Hz input series of the other agents ids and their contact distances to the planned person (agents.pair_distances)."""
+    series = [np.asarray(trip["input_tracks_10hz"]["tracks"][a], float)[:, :2] for a in ids]
+    return series, [pair_distances(trip["agent"], a, site)[0] for a in ids]
+
+
+def walk_decision(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float, series: list[np.ndarray], contacts: list[float], j: int,
+                  site: dict) -> tuple[np.ndarray, np.ndarray, int]:
+    """One 0.4 s decision of the walk skill from sample j of the other agents' 10 Hz series (other_inputs): vo_pass_substeps with no side,
+    each agent inflated to its contact distance plus WALK_MARGIN_M, the speed capped at the chosen speed (cap_multiplier 1), inside the room
+    of the person's half side. Returns the (SCORED_STEP, 2) positions, the velocity after the last sub-step and walk_avoiding_substeps. Used by
+    SkillPlanner's walk and by the velocity_obstacle baseline (outputs.baselines.VelocityObstacleWalkPlanner)."""
+    radii = [contact + WALK_MARGIN_M for contact in contacts]
+    substeps, v, _, _, avoiding = vo_pass_substeps(xy, v, goal, speed, series, radii, contacts, None, j, None, 0, room_half_side(site, "human"),
+                                                   SCORED_STEP, cap_multiplier=1.0)
+    return substeps, v, avoiding
+
+
 def wait_substeps(xy: np.ndarray, v: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
     """n sub-steps of SUB_DT of a wait: the walker slows to a stop at VO_MAX_ACCEL_M_S2 from its velocity v and then stands. Returns the
     (n, 2) positions and the final velocity."""
@@ -358,7 +381,7 @@ class SkillPlanner(QueryPlanner):
 
     def __init__(self, exp, trip, framing, thinking):
         super().__init__(exp, trip, framing, thinking)
-        self.others = {REPLY_AGENTS[agent_kind(a)]: a for a in trip["tracks"] if a != trip["agent"]}  # reply agent name -> agent id
+        self.others = skill_others(trip)  # reply agent name -> agent id
         self.names = {agent: "the robot" if agent == "robot" else person_name(i) for agent, i in self.others.items()}  # reply agent name -> its name in the prompts
         self.current = None    # the skill under way: skill, agent, side, speed_m_s, requested_m_s, delta_m (the pair's contact distance)
         self.sign = 0          # the turning sign of the pass under way
@@ -444,13 +467,9 @@ class SkillPlanner(QueryPlanner):
         j = SCORED_STEP * (len(scene.track) - 1)  # the series sample at the scene's time
         walk_avoiding = None
         ids = list(self.others.values())
-        series = [np.asarray(self.trip["input_tracks_10hz"]["tracks"][a], float)[:, :2] for a in ids]
-        contacts = [pair_distances(self.trip["agent"], a, scene.site)[0] for a in ids]
+        series, contacts = other_inputs(self.trip, ids, scene.site)
         if c["skill"] == "walk":
-            radii = [contact + WALK_MARGIN_M for contact in contacts]
-            substeps, self.velocity, _, _, walk_avoiding = vo_pass_substeps(xy, self.velocity, goal, c["speed_m_s"], series, radii, contacts, None,
-                                                                               j, None, 0, room_half_side(scene.site, "human"), SCORED_STEP,
-                                                                               cap_multiplier=1.0)
+            substeps, self.velocity, walk_avoiding = walk_decision(xy, self.velocity, goal, c["speed_m_s"], series, contacts, j, scene.site)
         elif c["skill"] == "wait":
             substeps, self.velocity = wait_substeps(xy, self.velocity, SCORED_STEP)
         else:

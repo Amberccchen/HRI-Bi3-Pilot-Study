@@ -8,7 +8,7 @@ smoke/ are ignored (harness.presets.run_experiments). A run still in progress is
   summary.csv           per planned-agent kind, condition (experiment x framing x thinking, plus the baselines) and
                         site (all / laas / um): status counts and episode-level rates and means, grouped by
                         metric class (invalid, contact, efficiency)
-  paired_baselines.csv  every condition minus replay and minus straight on the same trips, per kind
+  paired_baselines.csv  every model condition minus each baseline (straight, replay, velocity_obstacle) on the same trips, per kind
   comparisons.csv       the condition comparisons (think - nothink, bev - text input, ...) as differences, per kind
   similarity.csv        planned people only: per condition, site and feature, the W1 of the generated moves to real moves
                         (human_similarity.feature_distances), against the site's pool of real moves and against the real
@@ -87,9 +87,9 @@ TURN_MIN_DISPLACEMENT_M = 0.15  # turning angles need both 0.8 s displacements a
 SIMILARITY_DRAWS = 1000         # bootstrap draws of each feature distance
 REFERENCE_DRAWS_PER_TRIAL = 20  # matched subsets per reference trial, pooled: 300-400 reference draws per site from 16-19 trials
 FAMILY = {SingleShotEpisode: "single shot", RollingEpisode: "rolling", ConversationEpisode: "conversation"}
-# validated categorical slots 1-3 (dataviz reference palette, light surface). The baselines use neutral grey and violet.
+# validated categorical slots 1-3 (dataviz reference palette, light surface). The baselines use neutral grey, violet (slot 7) and magenta (slot 5).
 FAMILY_COLOUR = {"single shot": "#2a78d6", "rolling": "#eb6834", "conversation": "#1baf7a"}
-BASELINE_STYLE = {"replay": ("#52514e", "--"), "straight": ("#6250d6", ":")}
+BASELINE_STYLE = {"replay": ("#52514e", "--"), "straight": ("#6250d6", ":"), "velocity_obstacle": ("#e87ba4", "-.")}
 INK, GRID = "#0b0b0b", "#e4e3df"
 
 
@@ -248,7 +248,7 @@ def condition_figure(path: Path, panels: list[tuple[str, list[tuple[str, list[st
     axis shared down each column. A panel is (title, rows) and a row (label, experiment ids pooled per trip, framing). Each row has a dot
     for thinking off (hollow) and on (filled): the mean over trips of the row's per-trip values (the mean over its experiments of their
     per-trip means) with its 95% bootstrap interval, coloured by the episode family of its first experiment. A row missing one of its
-    experiments for a thinking mode gets no dot for it. The baselines (straight line, replay) are vertical lines at their mean over trips.
+    experiments for a thinking mode gets no dot for it. The baselines (BASELINE_STYLE) are vertical lines at their mean over trips.
     Any set of conditions of one planned-agent kind can be drawn this way (by_cond from per_trip_means, experiments id -> Experiment)."""
     heights = [len(rows) for _, rows in panels]
     fig = Figure(figsize=(max(3.0 * len(metrics) + 2.0, 7.5), 1.2 + 0.35 * len(panels) + 0.42 * sum(heights)), dpi=150, layout="constrained")

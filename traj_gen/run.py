@@ -3,7 +3,8 @@ Run from the repository root: python -m traj_gen.run --run <run folder> <command
 
   select        choose the 16 robot test trips from --trips-dir and write <run>/test_trips.json and <run>/run.json
   select-human  the same for person trips: --close and --random trips per site
-  run           run harnesses and baselines on a trip list (resumable, one folder per episode, see harness/episodes.py and harness/presets.py)
+  run           run harnesses and baselines on a trip list (resumable, one folder per episode, see harness/episodes.py and harness/presets.py);
+                --harness none runs only the baselines, with no model
   analyze       tables and figures of a (partial) run into <run>/analysis (see analysis/analyze.py)
   animate       animation.gif and timeline.png (colour = time) in given episode folders, or one animation.gif of all samples in a condition folder (see analysis/animate.py)
 
@@ -33,7 +34,7 @@ from traj_gen.analysis.analyze import OVERLAY, analyze
 from traj_gen.analysis.animate import animate, animate_samples, load_episode, timeline
 from traj_gen.harness.clients import BACKENDS, CLAUDE_MODEL, CLAUDE_THINKING_EFFORT, backend_label, select_backend
 from traj_gen.harness.episodes import RUN_CONFIG, TEST_TRIPS
-from traj_gen.harness.experiments import BASELINES
+from traj_gen.harness.experiments import BASELINE_KINDS, BASELINES
 from traj_gen.harness.presets import DEFAULT_PRESET, PRESETS, Harness, parse_overrides, write_harness_file
 from traj_gen.observation.scene import DT, PROMPT_HISTORY_STEPS
 from traj_gen.outputs.planner import THINKING
@@ -182,15 +183,26 @@ def run(args: argparse.Namespace) -> None:
     if args.samples < 1 or args.concurrency < 1:
         raise ValueError(f"--samples and --concurrency must be at least 1, got {args.samples} and {args.concurrency}")
     kind = "robot" if args.robot else "human"
-    names = args.harness or [DEFAULT_PRESET]
+    names = [] if args.harness == ["none"] else args.harness or [DEFAULT_PRESET]
+    if "none" in names:
+        raise ValueError(f"--harness none cannot be combined with preset names, got {args.harness}")
     overrides = parse_overrides(args.overrides)
+    if not names and overrides:
+        raise ValueError(f"--overrides {' '.join(args.overrides)} set harness settings, but --harness none runs no harness")
     chosen_harnesses = resolve_harnesses(names, overrides, kind)
-    baselines = [] if args.baselines == ["none"] else list(dict.fromkeys(args.baselines))
+    if args.baselines is None:  # the default: every baseline for the planned agent's kind
+        baselines = [b for b in BASELINES if kind in BASELINE_KINDS[b]]
+    else:
+        baselines = [] if args.baselines == ["none"] else list(dict.fromkeys(args.baselines))
     if "none" in baselines:
         raise ValueError(f"--baselines none cannot be combined with baseline names, got {args.baselines}")
+    if wrong := [b for b in baselines if kind not in BASELINE_KINDS[b]]:
+        raise ValueError(f"baseline {', '.join(wrong)} is not for a planned {kind}: it runs for a planned {' or '.join(BASELINE_KINDS[wrong[0]])} only")
+    if not names and not baselines:
+        raise ValueError("--harness none and --baselines none together run nothing")
     trip_list = args.trips or (args.run / TEST_TRIPS if (args.run / TEST_TRIPS).exists() else DEFAULT_TRIPS[kind])
-    select_backend(args.backend, args.model, args.effort)
-    label = backend_label()
+    select_backend(args.backend, args.model, args.effort)  # sets the client class only, contacts no server
+    label = backend_label() if names else {}  # a run without a model experiment records no model and checks none
     code = provenance()
     if code["git_dirty"]:
         raise ValueError("the code has uncommitted changes, so its commit does not identify it: commit before running episodes")
@@ -198,7 +210,8 @@ def run(args: argparse.Namespace) -> None:
     config, chosen, trips, sites = load_run(args.run, trip_list, {"trips_dir": str(TRIPS_DIRS[kind]), "git_commit": code["git_commit"]} if new else None)
     if wrong := sorted({agent_kind(trips[c["id"]]["agent"]) for c in chosen} - {kind}):
         raise ValueError(f"{trip_list} has trips that plan a {', '.join(wrong)}, but this run plans a {kind}: {'drop' if args.robot else 'pass'} --robot or pass another trip list")
-    check_run_model(args.run, config, label)
+    if names:
+        check_run_model(args.run, config, label)
     if code["git_commit"] != config["git_commit"]:  # episodes of two code versions would mix in one run folder
         raise ValueError(f"{args.run} was started at commit {config['git_commit']} but the code is at {code['git_commit']}: start a new run folder")
     args.run.mkdir(parents=True, exist_ok=True)
@@ -265,11 +278,12 @@ def main() -> None:
     p = sub.add_parser("run", help="run harnesses and baselines", description="Run harness presets (traj_gen/harness/presets.py) and the baselines on a trip list. "
                        f"The planned agent is a person unless --robot is given. A new run folder gets {RUN_CONFIG} (trips folder and commit) and a copy of the trip list.")
     p.add_argument("--robot", action="store_true", help="the robot is the planned agent: each preset's robot framing, the robot trip list, robot framings only")
-    p.add_argument("--harness", nargs="+", choices=list(PRESETS), metavar="NAME", help=f"harness presets, from {', '.join(PRESETS)} "
-                   f"(default: {DEFAULT_PRESET}), with the framing of the planned agent")
+    p.add_argument("--harness", nargs="+", choices=[*PRESETS, "none"], metavar="NAME", help=f"harness presets, from {', '.join(PRESETS)} "
+                   f"(default: {DEFAULT_PRESET}), with the framing of the planned agent, or none to run only the baselines (no model)")
     p.add_argument("--overrides", nargs="+", default=[], metavar="KEY=VALUE", help="settings applied to every harness of the command, e.g. prediction=true_future check=2 "
                    f"(keys: {', '.join(f.name for f in fields(Harness))})")
-    p.add_argument("--baselines", nargs="+", choices=[*BASELINES, "none"], default=list(BASELINES), help="baselines to run, or none (default: all)")
+    p.add_argument("--baselines", nargs="+", choices=[*BASELINES, "none"], help="baselines to run, or none (default: every baseline for the "
+                   "planned agent's kind: straight and replay, and velocity_obstacle for a person)")
     p.add_argument("--thinking", nargs="+", choices=THINKING, default=["nothink"], help="thinking off first; run think afterwards")
     p.add_argument("--backend", choices=list(BACKENDS), default="qwen", help="model backend: qwen (local vLLM server) or claude (Anthropic API, key in ANTHROPIC_API_KEY)")
     p.add_argument("--model", help=f"Claude model id (claude backend only, default {CLAUDE_MODEL})")

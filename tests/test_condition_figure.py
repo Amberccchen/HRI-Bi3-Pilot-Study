@@ -41,3 +41,16 @@ def test_condition_figures_are_written_for_any_rows(tmp_path):
     condition_figures(by_cond, "human", tmp_path, experiments)
     assert {p.name for p in tmp_path.iterdir()} >= {"panels.png", "conditions_human.png"}
     assert np.all([p.stat().st_size > 0 for p in tmp_path.iterdir()])
+
+
+def test_every_baseline_has_a_style_and_paired_rows():
+    """A baseline without a style would be left out of the figures without an error; paired_baselines gives each model condition a row per
+    baseline present, velocity_obstacle included, and none for the baselines themselves."""
+    assert set(analyze.BASELINE_STYLE) == set(BASELINES)
+    by_cond, _, pilot, _ = by_cond_and_experiments()
+    by_cond[("velocity_obstacle", "-", "-")] = table({"a": 1.0, "b": 2.0})
+    paired = analyze.paired_baselines(by_cond)
+    assert set(paired.baseline) == set(BASELINES) and not paired.experiment.isin(list(BASELINES)).any()
+    row = paired[(paired.experiment == pilot) & (paired.thinking == "nothink") & (paired.baseline == "velocity_obstacle") & (paired.site == "all")
+                 & (paired.metric == "path_efficiency")]
+    assert row["diff"].item() == pytest.approx(0.5)  # trip means (1 + 3) / 2 - (1 + 2) / 2
