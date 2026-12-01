@@ -18,9 +18,6 @@ and velocity as the observation defines it), never from their future in the text
 decision to the next, and it is the walker's velocity at the end of the last sub-step. Every skill changes that velocity by at most
 VO_MAX_ACCEL_M_S2 * SUB_DT per sub-step, so a switch between skills turns and changes speed smoothly.
 
-The social-force pass (SidedSocialForce, pass_substeps, FORCE_CONFIG) stays in this file only for comparison on this branch. It is not
-used by SkillPlanner.
-
 Sides. "left" / "right" keep the agent on the walker's left or right, judged along d, the walker's direction to its goal. "in front" /
 "behind" cross ahead of or behind a moving agent's direction of travel. They are offered when the agent moves at CROSSING_MIN_SPEED_M_S
 or more and its direction is within CROSSING_ANGLES_DEG of d, and the others get "left" / "right". A side is offered only when the walls
@@ -28,10 +25,7 @@ leave room to pass there (side_is_free).
 """
 
 import json
-import logging
 import math
-from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -41,32 +35,11 @@ from traj_gen.observation import load_prompt
 from traj_gen.observation.scene import DT, Scene, person_name, series_velocity
 from traj_gen.outputs.planner import QueryPlanner
 
-# Importing pysocialforce sets the root logger to DEBUG, adds a stderr handler and opens file.log in the working directory
-# (pysocialforce/utils/logging.py). Both are undone right after the import.
-_root_logger = logging.getLogger()
-_root_level, _log_file_existed = _root_logger.level, Path("file.log").exists()
-from pysocialforce.forces import DesiredForce, ObstacleForce, SocialForce  # noqa: E402
-from pysocialforce.scene import EnvState, PedState  # noqa: E402
-from pysocialforce.utils import Config, stateutils  # noqa: E402
-from pysocialforce.utils import logging as pysocialforce_logging  # noqa: E402
-
-for _handler in (pysocialforce_logging.c_handler, pysocialforce_logging.f_handler):
-    _root_logger.removeHandler(_handler)
-    _handler.close()
-_root_logger.setLevel(_root_level)
-_log_file = Path(pysocialforce_logging.f_handler.baseFilename)
-if not _log_file_existed:
-    try:
-        if _log_file.stat().st_size == 0:
-            _log_file.unlink()
-    except FileNotFoundError:  # another process importing this module from the same working directory removed it first
-        pass
-
-
 SUB_DT = 1 / INPUT_HZ  # s per sub-step of a skill. SCORED_STEP sub-steps make one 0.4 s decision
 CROSSING_MIN_SPEED_M_S = 0.15     # an agent at least this fast can be crossed in front of or behind
 CROSSING_ANGLES_DEG = (45.0, 135.0)  # ... when its direction of travel is within this range of the walker's direction to its goal
-PASS_CAP_MULTIPLIER = 1.3  # the walker's speed in a pass is capped at this times the chosen speed (the package's max_speed_multiplier)
+# The walker's speed in a pass is capped at this times the chosen speed: Helbing's v_max = 1.3 v0, PySocialForce's max_speed_multiplier.
+PASS_CAP_MULTIPLIER = 1.3
 # Velocity obstacle pass.
 # Time horizon: a convention, not a measurement. The RVO2 library examples use 5 s (Blocks, Roadmap) and 10 s (Circle) (github.com/snape/RVO2 examples).
 VO_HORIZON_S = 5.0
@@ -93,62 +66,9 @@ VO_SPEEDS = 11    # speeds of the unbounded grid (grid_velocities), evenly from 
 VO_HEADINGS = 72  # headings of the unbounded grid, evenly spaced over the circle
 VO_LATTICE_STEPS = 8  # candidates: a square lattice of spacing VO_MAX_ACCEL_M_S2 * SUB_DT / VO_LATTICE_STEPS over the admissible disc (about 200
                       # points; the paper samples 250 velocities evenly over the admissible set)
-# Social-force pass (kept for comparison on this branch, not used by SkillPlanner): force parameters. Goal force and pedestrian force: the package's DefaultConfig (the configuration its Simulator runs). Wall force: the
-# fallbacks of ObstacleForce._get_force, since DefaultConfig's (factor 10, threshold 3.0 m) push harder than the goal force at every
-# station's standing point. Keyed by the forces' snake-case class names, as Force.init looks them up.
-FORCE_CONFIG = Config({"desired_force": {"factor": 1.0, "relaxation_time": 0.5, "goal_threshold": 0.2},
-                       "sided_social_force": {"factor": 5.1, "lambda_importance": 2.0, "gamma": 0.35, "n": 2, "n_prime": 3},
-                       "obstacle_force": {"factor": 1.0, "sigma": 0.2, "threshold": 0.2}})
-WALL_POINTS_PER_M = 10  # wall sampling of the package's EnvState (its default resolution)
 SIDE_ROOM_M = PERSON_BODY_RADIUS_M  # a side is free when the wall is at least the contact distance plus this beyond the agent's centre
 SIDES = {"crossing": ("in front", "behind"), "beside": ("left", "right")}
 REPLY_AGENTS = {"robot": "robot", "human": "person"}  # an other agent's kind -> its name in the reply's agent field
-
-
-# Kept for comparison on this branch: SidedSocialForce and pass_substeps are not used by SkillPlanner.
-class SidedSocialForce(SocialForce):
-    """The pedestrian force of PySocialForce 1.1.2 (forces.SocialForce, MIT licence, github.com/yuxiang-gao/PySocialForce), the model of
-    Moussaid, Helbing, Garnier, Johansson, Combe and Theraulaz 2009, "Experimental study of the behavioural mechanisms underlying
-    self-organization in human crowds", Proc. R. Soc. B 276:2755. The distance is the gap between body edges, the form of Helbing, Farkas
-    and Vicsek 2000, "Simulating dynamical features of escape panic", Nature 407:487 (Eq. 2, A exp((r_ij - d_ij) / B)) and of Johansson,
-    Helbing and Shukla 2007, Advances in Complex Systems 10:271 (Eq. 6). Moussaid's parameters (lambda 2.0, gamma 0.35, n 2, n' 3, factor
-    5.1) were fitted to the centre distance of point-like walkers and are used here unchanged, not refit for the edge gap. Per pair, with the interaction vector D = lambda (v_other - v_self)
-    + e (e: unit vector from the other to self), t = D / |D|, theta the angle from e to t and B = gamma |D|:
-        f = exp(-d / B - (n' B theta)^2) t + s exp(-d / B - (n B theta)^2) left_normal(t)
-    Three edits to the package's computation:
-    - the turning side s is the given side (+1 keeps the other on self's left, -1 on its right) instead of -sign(theta).
-    - d is the centre distance minus delta, at least 0, where delta is the pair's contact distance (the sum of the two body radii), so d
-      is the gap between the body edges. Both terms are multiplied by exp(delta / B) relative to the centre-distance form, and the force
-      inside contact is bounded by its value at d = 0.
-    - theta is wrapped to (-pi, pi]. The package takes the difference of two arctan2 angles unwrapped, so a pair whose t and e lie on
-      either side of the -x axis gets a theta near 2 pi and no force."""
-
-    def __init__(self, side: int, delta: float):
-        super().__init__()
-        self.side, self.delta = side, delta
-
-    def _get_force(self):
-        lambda_importance = self.config("lambda_importance", 2.0)
-        gamma = self.config("gamma", 0.35)
-        n = self.config("n", 2)
-        n_prime = self.config("n_prime", 3)
-
-        pos_diff = stateutils.each_diff(self.peds.pos())  # self - other
-        diff_direction, diff_length = stateutils.normalize(pos_diff)
-        vel_diff = -1.0 * stateutils.each_diff(self.peds.vel())  # other - self
-        interaction_vec = lambda_importance * vel_diff + diff_direction
-        interaction_direction, interaction_length = stateutils.normalize(interaction_vec)
-        theta = stateutils.vector_angles(interaction_direction) - stateutils.vector_angles(diff_direction)
-        theta = np.angle(np.exp(1j * theta))  # wrapped to (-pi, pi]
-        B = gamma * interaction_length
-        distance = np.maximum(diff_length - self.delta, 0.0)
-
-        force_velocity_amount = np.exp(-1.0 * distance / B - np.square(n_prime * B * theta))
-        force_angle_amount = self.side * np.exp(-1.0 * distance / B - np.square(n * B * theta))
-        force_velocity = force_velocity_amount.reshape(-1, 1) * interaction_direction
-        force_angle = force_angle_amount.reshape(-1, 1) * stateutils.left_normal(interaction_direction)
-        force = force_velocity + force_angle
-        return np.sum(force.reshape((self.peds.size(), -1, 2)), axis=1) * self.factor
 
 
 def crossing(d: np.ndarray, v: np.ndarray) -> bool:
@@ -158,28 +78,6 @@ def crossing(d: np.ndarray, v: np.ndarray) -> bool:
         return False
     angle = np.degrees(np.arccos(np.clip(np.dot(d, v) / speed, -1.0, 1.0)))
     return CROSSING_ANGLES_DEG[0] <= angle <= CROSSING_ANGLES_DEG[1]
-
-
-def turning_sign(side: str, xy: np.ndarray, v: np.ndarray, goal: np.ndarray, other_xy: np.ndarray, other_v: np.ndarray, previous: int) -> int:
-    """The turning side s of SidedSocialForce for a side word, from t, the interaction direction the force uses (D = lambda (other_v - v)
-    + unit(xy - other_xy)), and d, the walker's direction to its goal. With cross(a, b) = a_x b_y - a_y b_x:
-    - "left": s = -sign(t . d), "right": s = +sign(t . d), so the push s left_normal(t) moves the walker away from that side of d;
-    - "in front": s = +sign(cross(t, other_v)), "behind": s = -sign(cross(t, other_v)), so the push's component along the agent's
-      velocity is positive in front and negative behind.
-    The previous sign is kept when the quantity is exactly 0, or for in front / behind when the agent is slower than
-    CROSSING_MIN_SPEED_M_S. Without a previous sign (0) the base sign applies: +1 left, -1 right, and for in front / behind
-    -sign(cross(d, other_v)) and +sign(cross(d, other_v)), which the rule above gives for t = -d."""
-    d = unit(goal - xy)
-    t = unit(FORCE_CONFIG.config["sided_social_force"]["lambda_importance"] * (other_v - v) + unit(xy - other_xy))
-    if side in ("left", "right"):
-        s = int(np.sign(np.dot(t, d))) * (-1 if side == "left" else 1)
-        base = 1 if side == "left" else -1
-    elif np.linalg.norm(other_v) < CROSSING_MIN_SPEED_M_S:
-        s = base = 0
-    else:
-        s = int(np.sign(t[0] * other_v[1] - t[1] * other_v[0])) * (1 if side == "in front" else -1)
-        base = int(np.sign(d[0] * other_v[1] - d[1] * other_v[0])) * (-1 if side == "in front" else 1)
-    return s or previous or base
 
 
 def side_is_free(side: str, d: np.ndarray, other_xy: np.ndarray, other_v: np.ndarray, contact: float, half_side: float) -> bool:
@@ -196,42 +94,6 @@ def side_is_free(side: str, d: np.ndarray, other_xy: np.ndarray, other_v: np.nda
 def unit(v: np.ndarray) -> np.ndarray:
     norm = np.linalg.norm(v)
     return v / norm if norm > 0 else np.zeros(2)
-
-
-def pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float, other: np.ndarray, j: int, side: str, sign: int, delta: float,
-                  half_side: float, n: int) -> tuple[np.ndarray, np.ndarray, int, np.ndarray, int]:
-    """n sub-steps of SUB_DT of a pass from sample j of the passed agent's (N, 2) 10 Hz series, inside walls of half side half_side. Sub-step
-    k reads the agent at sample j + k (position, and series_velocity), re-reads the turning sign (turning_sign, from sign), takes the
-    walker's acceleration from the package's forces on a two-agent state (row 0 the walker, row 1 the agent): the goal force toward goal
-    at the desired speed, the sided pedestrian force from the agent (on the edge gap: delta is the pair's contact distance) and the wall force. It integrates the walker as the package's
-    PedState.step does: v <- v + dt a capped at min(PASS_CAP_MULTIPLIER speed, the person speed cap), then xy <- xy + dt v. A sub-step
-    whose pedestrian force is not finite (|D| = 0 with the centres inside the contact distance, where B = 0) uses the goal and wall forces only. Returns the
-    (n, 2) walker positions, its velocity and the turning sign after the last sub-step, the (n,) centre distances to the agent at
-    samples j + 1 .. j + n, and the number of sub-steps without the pedestrian force."""
-    h = half_side
-    wall_points = EnvState([(-h, h, -h, -h), (-h, h, h, h), (-h, -h, -h, h), (h, h, -h, h)], WALL_POINTS_PER_M).obstacles
-    cap = np.array([min(PASS_CAP_MULTIPLIER * speed, SPEED_CAP_M_S["human"])])
-    positions, distances, nonfinite = [], [], 0
-    for k in range(n):
-        other_xy, other_v = other[j + k], series_velocity(other, j + k)
-        sign = turning_sign(side, xy, v, goal, other_xy, other_v, sign)
-        peds = PedState(np.array([[*xy, *v, *goal], [*other_xy, *other_v, *other_xy]]), None, Config({"agent_radius": PERSON_BODY_RADIUS_M}))
-        peds.max_speeds = np.array([speed, 0.0])  # DesiredForce reads the desired speed from max_speeds
-        goal_and_walls, pedestrian = (DesiredForce(), ObstacleForce()), SidedSocialForce(sign, delta)
-        for force in (*goal_and_walls, pedestrian):
-            force.init(SimpleNamespace(peds=peds, get_obstacles=lambda: wall_points), FORCE_CONFIG)
-        a = sum(force.get_force() for force in goal_and_walls)[0]
-        with np.errstate(invalid="ignore", divide="ignore"):
-            a_pedestrian = pedestrian.get_force()[0]
-        if np.isfinite(a_pedestrian).all():
-            a = a + a_pedestrian
-        else:
-            nonfinite += 1
-        v = PedState.capped_velocity((v + SUB_DT * a)[None], cap)[0]
-        xy = xy + SUB_DT * v
-        positions.append(xy)
-        distances.append(np.linalg.norm(xy - other[j + k + 1]))
-    return np.array(positions), v, sign, np.array(distances), nonfinite
 
 
 def time_to_collision(p: np.ndarray, w: np.ndarray, radius: float) -> np.ndarray:
@@ -312,8 +174,7 @@ def can_stop_inside(xy: np.ndarray, candidates: np.ndarray, limit: float) -> np.
 
 
 def vo_assess(candidates: np.ndarray, xy: np.ndarray, agents: list[tuple[np.ndarray, np.ndarray]], radii: list[float], contacts: list[float],
-              passed: int, side: str, sign: int, v_pref: np.ndarray, goal: np.ndarray,
-              d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+              passed: int, side: str, sign: int, d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """For (M, 2) candidates and the other agents' (position, velocity): the (A, M) times to collision with each inflated radius (radii)
     and with each contact radius (contacts), the (A, M) speeds toward each agent's centre (positive when closing), and for the passed
     agent the (M,) side-allowed mask, the (M,) left / right sign of the closest approach judged along the unit vector d, and the (M,)
@@ -336,8 +197,7 @@ def vo_assess(candidates: np.ndarray, xy: np.ndarray, agents: list[tuple[np.ndar
             ahead = np.sign(q @ v_a)
             ok = (ahead == (1 if side == "in front" else -1)) | (~closing & (ahead == 0))
         else:
-            want = sign if side in ("left", "right") else turning_sign(side, xy, v_pref, goal, p_a, v_a, sign)
-            ok = ((lr == want) | (~closing & (lr == 0))) if want else np.ones(len(candidates), bool)
+            ok = ((lr == sign) | (~closing & (lr == 0))) if sign else np.ones(len(candidates), bool)
         if float((p_a - xy) @ d) <= 0:  # the walker is already past the agent along d
             ok = np.ones(len(candidates), bool)
         side_ok, side_lr, side_closing = ok, lr, closing
@@ -376,7 +236,7 @@ def vo_select(candidates: np.ndarray, target: np.ndarray, ttc: np.ndarray, ttc_c
 
 def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float, others: list[np.ndarray], radii: list[float],
                      contacts: list[float], passed: int | None, j: int, side: str | None, sign: int, half_side: float, n: int,
-                     cap_multiplier: float = PASS_CAP_MULTIPLIER) -> tuple[np.ndarray, np.ndarray, int, np.ndarray, int, int]:
+                     cap_multiplier: float = PASS_CAP_MULTIPLIER) -> tuple[np.ndarray, np.ndarray, int, np.ndarray, int]:
     """n sub-steps of SUB_DT of a pass with a velocity obstacle and sampled velocity selection. The velocity obstacle: Fiorini and Shiller 1998,
     "Motion planning in dynamic environments using velocity obstacles", Int. J. Robotics Research 17(7):760. Sampled selection with a
     time-to-collision penalty over the admissible set of velocities reachable under a maximum acceleration: van den Berg, Lin and Manocha
@@ -404,14 +264,13 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
     includes an agent coming from behind until it draws level). The side fallback's grid targets keep the closest-approach judgment
     (vo_assess) without this exception. "left" / "right" keep sign at +1 / -1.
     "in front" / "behind" use the in front / behind rule while the agent moves at CROSSING_MIN_SPEED_M_S or more, and store the left /
-    right sign of the chosen velocity when it closes. Below that speed they keep the stored sign (turning_sign for the first value, and no
-    constraint while it is 0). Selection: vo_select over the candidates that keep the walls and the side. When none keeps the side, the
+    right sign of the chosen velocity when it closes. Below that speed they keep the stored sign (no constraint while it is 0, as before the
+    first closing choice). Selection: vo_select over the candidates that keep the walls and the side. When none keeps the side, the
     walker steers toward the side: vo_select over the unbounded velocities (grid_velocities) that keep the side and the room gives a target,
     and vo_select over the wall-keeping candidates with that target in place of the preferred velocity is taken (an adjustment of the side
     rule to the bound). With no such target the side is dropped, and with no wall-keeping candidate the one that overshoots the walls least
     is taken. Returns the (n, 2) walker positions, its velocity and the side sign after the last sub-step, the (n,) centre distances to the
-    passed agent (with passed None, to the nearer agent) at samples j + 1 .. j + n, 0 (the count of sub-steps without a finite force, kept
-    for the social-force pass's return shape), and the number of avoiding sub-steps: those whose selected velocity differs by more than 1e-9
+    passed agent (with passed None, to the nearer agent) at samples j + 1 .. j + n, and the number of avoiding sub-steps: those whose selected velocity differs by more than 1e-9
     from the plain walk's from the same state (bounded_toward(v, the preferred velocity), as walk_substeps takes it) while the plain walk's
     velocity is not clear of every inflated radius for VO_HORIZON_S, so the other agents caused the change (not the walls or a speed above
     the cap)."""
@@ -428,14 +287,13 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
             d = unit(v)
         agents = [(series_a[j + k], series_velocity(series_a, j + k)) for series_a in others]
         candidates = candidate_velocities(v, v_pref, cap)
-        ttc, ttc_contact, approach, side_ok, side_lr, side_closing = vo_assess(candidates, xy, agents, radii, contacts, passed, side, sign,
-                                                                                v_pref, goal, d)
+        ttc, ttc_contact, approach, side_ok, side_lr, side_closing = vo_assess(candidates, xy, agents, radii, contacts, passed, side, sign, d)
         side_ok = side_ok | ~side_closing  # a candidate that does not close on the passed agent is never excluded by the side rule
         walls_ok = can_stop_inside(xy, candidates, limit)
         index = vo_select(candidates, v_pref, ttc, ttc_contact, approach, side_ok & walls_ok)
         if index is None and walls_ok.any():
             grid = grid_velocities(v_pref, cap)
-            g_ttc, g_contact, g_approach, g_side, _, _ = vo_assess(grid, xy, agents, radii, contacts, passed, side, sign, v_pref, goal, d)
+            g_ttc, g_contact, g_approach, g_side, _, _ = vo_assess(grid, xy, agents, radii, contacts, passed, side, sign, d)
             target = vo_select(grid, v_pref, g_ttc, g_contact, g_approach, g_side & stays_inside(xy, grid, limit).all(axis=1))
             index = vo_select(candidates, v_pref if target is None else grid[target], ttc, ttc_contact, approach, walls_ok)
         if index is None:
@@ -450,7 +308,7 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
         xy = xy + SUB_DT * v
         positions.append(xy)
         distances.append(min(np.linalg.norm(xy - others[a][j + k + 1]) for a in (range(len(others)) if passed is None else [passed])))
-    return np.array(positions), v, sign, np.array(distances), 0, avoiding
+    return np.array(positions), v, sign, np.array(distances), avoiding
 
 
 def bounded_toward(v: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -496,7 +354,7 @@ class SkillPlanner(QueryPlanner):
     body radii). delta_m of a pass is that contact distance and margin_m the margin of the passed agent. A walk is the same velocity obstacle
     with no side, each agent inflated by WALK_MARGIN_M, the speed capped at the chosen speed. walk_avoiding_substeps in the record of a walk
     decision counts its sub-steps whose velocity differs from the plain walk's because the plain walk was on a collision course with an
-    inflated radius (vo_pass_substeps; None for the other skills). The social-force pass is not used."""
+    inflated radius (vo_pass_substeps; None for the other skills)."""
 
     name = "skills"
     template = system_template = followup_template = reply_template = "skills"
@@ -590,13 +448,13 @@ class SkillPlanner(QueryPlanner):
             self.sign = 0
         c, xy, goal = self.current, scene.track[-1], scene.goal_xy
         j = SCORED_STEP * (len(scene.track) - 1)  # the series sample at the scene's time
-        nonfinite, walk_avoiding = 0, None  # pass sub-steps without a finite force (always 0 for the velocity obstacle pass)
+        walk_avoiding = None
         ids = list(self.others.values())
         series = [np.asarray(self.trip["input_tracks_10hz"]["tracks"][a], float)[:, :2] for a in ids]
         contacts = [pair_distances(self.trip["agent"], a, scene.site)[0] for a in ids]
         if c["skill"] == "walk":
             radii = [contact + WALK_MARGIN_M for contact in contacts]
-            substeps, self.velocity, _, _, _, walk_avoiding = vo_pass_substeps(xy, self.velocity, goal, c["speed_m_s"], series, radii, contacts, None,
+            substeps, self.velocity, _, _, walk_avoiding = vo_pass_substeps(xy, self.velocity, goal, c["speed_m_s"], series, radii, contacts, None,
                                                                                j, None, 0, room_half_side(scene.site, "human"), SCORED_STEP,
                                                                                cap_multiplier=1.0)
         elif c["skill"] == "wait":
@@ -605,9 +463,9 @@ class SkillPlanner(QueryPlanner):
             margins = [VO_MARGIN_M[agent_kind(a)] for a in ids]
             radii = [contact + m for contact, m in zip(contacts, margins)]
             passed = ids.index(self.others[c["agent"]])
-            substeps, self.velocity, self.sign, distances, nonfinite, _ = vo_pass_substeps(xy, self.velocity, goal, c["speed_m_s"], series, radii,
-                                                                                           contacts, passed, j, c["side"], self.sign,
-                                                                                           room_half_side(scene.site, "human"), SCORED_STEP)
+            substeps, self.velocity, self.sign, distances, _ = vo_pass_substeps(xy, self.velocity, goal, c["speed_m_s"], series, radii, contacts,
+                                                                                passed, j, c["side"], self.sign, room_half_side(scene.site, "human"),
+                                                                                SCORED_STEP)
             if value["skill"] == "pass":
                 self.passes.append({"start_s": scene.time_s, "agent": c["agent"], "side": c["side"], "delta_m": c["delta_m"],
                                     "margin_m": margins[passed], "closest_m": np.inf})
@@ -619,7 +477,7 @@ class SkillPlanner(QueryPlanner):
         self.switches += switched
         self.record = {"options": self.offered, **c, "continued": value["skill"] == "continue", "switched": switched,
                        "turning_side": {1: "left", -1: "right"}.get(self.sign) if c["skill"] == "pass" else None,
-                       "substeps_m": substeps.tolist(), "nonfinite_substeps": nonfinite, "walk_avoiding_substeps": walk_avoiding}
+                       "substeps_m": substeps.tolist(), "walk_avoiding_substeps": walk_avoiding}
         return substeps[-1:], np.array([c["requested_m_s"]])
 
     def choice(self, value: dict, scene: Scene) -> dict:

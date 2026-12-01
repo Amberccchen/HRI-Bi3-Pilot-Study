@@ -1,9 +1,8 @@
-"""The skills output mode (traj_gen/outputs/skills.py): wording and sides, the sided pedestrian force against the package's, passes in
-synthetic scenes judged from geometry only, the 10 Hz reading of the agent being passed, the walker's state across decisions, reply
+"""The skills output mode (traj_gen/outputs/skills.py): wording and sides, passes in synthetic scenes judged from geometry only, the 10 Hz
+reading of the agent being passed, the walker's state across decisions, reply
 validation, the option list, and the skill labels of the GIFs."""
 
 import json
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -15,8 +14,8 @@ from traj_gen.harness.episodes import save_trajectory
 from traj_gen.harness.presets import PRESETS
 from traj_gen.observation.prompting import PromptBuilder
 from traj_gen.observation.scene import Scene, track_motion
-from traj_gen.outputs.skills import (FORCE_CONFIG, SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, WALK_MARGIN_M, Config, SidedSocialForce, SocialForce, candidate_velocities, crossing,
-                                     pass_substeps, side_is_free, turning_sign, vo_assess, vo_pass_substeps, wait_substeps, walk_substeps)
+from traj_gen.outputs.skills import (SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, WALK_MARGIN_M, candidate_velocities, crossing, side_is_free, vo_assess,
+                                     vo_pass_substeps, wait_substeps, walk_substeps)
 
 LAAS_SITE = {**SITE, "footprint_m": [0.668, 0.668]}  # the PR2 at LAAS
 HALF_SIDE = 2.0  # the 3.5 m room: walls 2.0 m from the centre
@@ -33,14 +32,6 @@ def cross(a: np.ndarray, b: np.ndarray) -> float:
     return float(a[0] * b[1] - a[1] * b[0])
 
 
-def pair_force(force, walker_xy, walker_v, other_xy, other_v) -> np.ndarray:
-    """The force a pedestrian force with the parameters of FORCE_CONFIG gives the walker (row 0) in a two-agent scene."""
-    state = np.array([[*walker_xy, *walker_v], [*other_xy, *other_v]], float)
-    force.peds = SimpleNamespace(pos=lambda: state[:, :2], vel=lambda: state[:, 2:4], size=lambda: 2)
-    force.config, force.factor = Config(FORCE_CONFIG.config["sided_social_force"]), FORCE_CONFIG.config["sided_social_force"]["factor"]
-    return force._get_force()[0]
-
-
 # Wording and sides
 
 
@@ -53,125 +44,10 @@ def test_crossing_pair_needs_the_speed_and_the_angle_range():
     assert crossing(d, at(1.0, -90))  # from either side
 
 
-def test_turning_sign_of_each_side_word():
-    """Hand-worked: the walker at the origin heading +x (goal at (3, 0)), lambda = 2, t = unit(2 (other_v - v) + unit(walker - other))."""
-    xy, goal = np.zeros(2), np.array([3.0, 0.0])
-    # Head-on, robot standing ahead: t = -x, so left_normal(t) = -y (the walker's right) and s = +1 keeps it on the left.
-    ahead, still, walking = np.array([2.0, 0.0]), np.zeros(2), np.array([1.0, 0.0])
-    assert turning_sign("left", xy, walking, goal, ahead, still, 0) == 1 and turning_sign("right", xy, walking, goal, ahead, still, 0) == -1
-    # Overtaken from behind: t = +x, left_normal(t) = +y (the walker's left), so keeping the agent on the left needs s = -1.
-    behind, faster = np.array([-1.0, 0.0]), np.array([1.4, 0.0])
-    slow = np.array([0.6, 0.0])
-    assert turning_sign("left", xy, slow, goal, behind, faster, 0) == -1 and turning_sign("right", xy, slow, goal, behind, faster, 0) == 1
-    # Crossing from the walker's right to its left, ahead: t = unit(2 (-1, 0.8) + unit(-1.5, 1)) = (-0.80, 0.61), cross(t, v) = -0.64 < 0.
-    crossing_xy, crossing_v = np.array([1.5, -1.0]), np.array([0.0, 0.8])
-    assert turning_sign("in front", xy, walking, goal, crossing_xy, crossing_v, 0) == -1
-    assert turning_sign("behind", xy, walking, goal, crossing_xy, crossing_v, 0) == 1
-    assert turning_sign("in front", xy, walking, goal, crossing_xy, -crossing_v, 0) == 1
-    # Too slow to read: the previous sign is kept, and without one the base sign from d applies.
-    assert turning_sign("in front", xy, walking, goal, crossing_xy, np.array([0.0, 0.1]), -1) == -1
-    assert turning_sign("behind", xy, walking, goal, crossing_xy, np.array([0.0, 0.1]), 1) == 1
-
-
-# The force
-
-
-def test_sided_force_equals_the_package_force_with_the_package_side():
-    """Imported through the skills module, which restores the logging the package import changes."""
-    for walker_v, other_xy, other_v, side in [((0.0, 1.0), (-0.05, 3.0), (0.0, -1.0), 1),   # head-on, agent slightly left: step right
-                                              ((0.0, 1.0), (0.05, 3.0), (0.0, -1.0), -1),
-                                              ((0.0, 1.0), (1.5, 1.5), (-0.8, 0.0), -1)]:  # crossing from the right
-        expected = pair_force(SocialForce(), (0, 0), walker_v, other_xy, other_v)
-        assert np.linalg.norm(expected) > 0.1
-        np.testing.assert_allclose(pair_force(SidedSocialForce(side, 0.0), (0, 0), walker_v, other_xy, other_v), expected, rtol=1e-12, atol=1e-12)
-
-
-def test_sided_force_turns_with_the_scene():
-    """A pair whose t and e lie on either side of the -x axis: the package's unwrapped theta loses the force for the walker heading +x."""
-    sided = SidedSocialForce(1, 0.0)
-    walker_v, other_xy, other_v = np.array([1.0, 0.0]), np.array([3.0, -0.05]), np.array([-1.0, -0.1])
-    base = pair_force(sided, (0, 0), walker_v, other_xy, other_v)
-    assert np.linalg.norm(base) > 0.5
-    for deg in (90, 180, 270):
-        c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
-        R = np.array([[c, -s], [s, c]])
-        np.testing.assert_allclose(pair_force(sided, (0, 0), R @ walker_v, R @ other_xy, R @ other_v), R @ base, atol=1e-9)
-
-
-# Passes in synthetic scenes, judged from geometry
+# Velocity obstacle passes, judged from geometry
 
 WALKER, GOAL = np.array([0.0, -1.5]), np.array([0.0, 1.6])
 D = np.array([0.0, 1.0])
-
-
-def run_pass(other: np.ndarray, side: str, speed: float = 1.0, delta: float = 0.3, steps: int = 50, start_speed: float | None = None):
-    v0 = speed if start_speed is None else start_speed
-    return pass_substeps(WALKER, v0 * D, GOAL, speed, other, 0, side, 0, delta, HALF_SIDE, steps)[:4]
-
-
-@pytest.mark.parametrize("case, other, speed", [("head-on", series((0.0, 1.5), (0.0, -1.0)), 1.0),
-                                                ("standing", series((0.0, 0.0), (0.0, 0.0)), 1.0),
-                                                ("overtaking", series((0.0, -0.8), (0.0, 0.4)), 1.2)])
-@pytest.mark.parametrize("side", ["left", "right"])
-def test_a_pass_keeps_the_agent_on_the_chosen_side(case, other, speed, side):
-    positions, _, _, distances = run_pass(other, side, speed)
-    k = int(np.flatnonzero(positions[:, 1] >= other[1:len(positions) + 1, 1])[0])  # the walker draws level with the agent
-    beside = other[k + 1] - positions[k]
-    assert np.sign(cross(D, beside)) == (1 if side == "left" else -1), case
-    assert distances.min() > 0.30  # no contact on the way
-
-
-@pytest.mark.parametrize("start_speed", [1.0, 0.0])
-@pytest.mark.parametrize("side", ["in front", "behind"])
-def test_a_crossing_pass_crosses_on_the_chosen_side(side, start_speed):
-    other = series((-1.5, 0.0), (0.8, 0.0))  # crosses the walker's line x = 0 at t = 1.9 s, from its left to its right
-    positions, _, _, _ = run_pass(other, side, start_speed=start_speed)
-    k = int(np.flatnonzero(positions[:, 1] >= other[1:len(positions) + 1, 1])[0])  # the walker reaches the agent's line of travel
-    walker_first = other[k + 1, 0] < positions[k, 0]  # the agent has not yet reached the walker's x
-    assert walker_first == (side == "in front")
-
-
-@pytest.mark.parametrize("side", ["left", "right"])
-def test_an_agent_overtaking_the_walker_passes_on_the_chosen_side(side):
-    other = series((0.05, -2.3), (0.0, 1.4))  # starts 0.8 m behind the walker, which passes at 0.6 m/s
-    positions, _, _, distances = run_pass(other, side, speed=0.6, steps=40)
-    k = int(np.flatnonzero(other[1:len(positions) + 1, 1] >= positions[:, 1] + 0.5)[0])  # the agent is 0.5 m past the walker
-    assert np.sign(cross(D, positions[k] - other[k + 1])) == (-1 if side == "left" else 1)  # the agent on the walker's left: walker to its right
-    assert distances.min() > 0.30
-
-
-def test_a_larger_delta_keeps_a_larger_distance():
-    other = series((0.0, 1.5), (0.0, -1.0))
-    closest = [run_pass(other, "left", delta=delta)[3].min() for delta in (0.0, 0.3, 0.6)]
-    assert closest[0] < closest[1] < closest[2]
-
-
-def closest_to_laas_robot(robot: np.ndarray, side: str, goal_y: float, steps: int, speed: float) -> tuple[float, float]:
-    """(closest centre distance, contact distance) of a person walking from WALKER up the line x = 0 to a goal at (0, goal_y) past the LAAS robot
-    with the given series."""
-    contact = pair_distances("human0", "robot", LAAS_SITE)[0]
-    assert contact == pytest.approx(body_radius("human0", LAAS_SITE) + body_radius("robot", LAAS_SITE))
-    distances = pass_substeps(WALKER, speed * D, np.array([0.0, goal_y]), speed, robot, 0, side, 0, contact, HALF_SIDE, steps)[3]
-    return float(distances.min()), contact
-
-
-@pytest.mark.parametrize("side", ["left", "right"])
-@pytest.mark.parametrize("speed", [1.0, 1.25])
-def test_a_walker_passing_a_standing_laas_robot_on_its_line_stays_outside_contact(side, speed):
-    closest, contact = closest_to_laas_robot(series((0.0, 0.0), (0.0, 0.0)), side, 1.6, 60, speed)
-    print("standing LAAS robot", side, speed, "closest", closest, "contact", contact)
-    assert closest > contact
-
-
-@pytest.mark.parametrize("side", ["left", "right"])
-def test_a_walker_overtaking_a_laas_robot_moving_away_on_its_line_stays_outside_contact(side):
-    robot = series((0.0, -0.6), (0.0, 0.3))  # moves away along the walker's line at 0.3 m/s, the walker's desired speed is 1.25 m/s
-    closest, contact = closest_to_laas_robot(robot, side, 1.8, 50, 1.25)
-    print("moving LAAS robot", side, "closest", closest, "contact", contact)
-    assert closest > contact
-
-
-# Velocity obstacle passes
 
 
 def vo_run(others, kinds, side, passed=0, speed=1.0, goal=GOAL, start=WALKER, steps=50, site=LAAS_SITE, sign=0, v0=None):
@@ -182,7 +58,7 @@ def vo_run(others, kinds, side, passed=0, speed=1.0, goal=GOAL, start=WALKER, st
     radii = [contact + VO_MARGIN_M[k] for contact, k in zip(contacts, kinds)]
     start, goal = np.array(start, float), np.array(goal, float)
     v0 = speed * (goal - start) / np.linalg.norm(goal - start) if v0 is None else np.array(v0, float)
-    positions, _, sign, distances, _, _ = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, passed, 0, side, sign, HALF_SIDE, steps)
+    positions, _, sign, distances, _ = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, passed, 0, side, sign, HALF_SIDE, steps)
     return positions, distances, pair_distances("human0", ids[kinds[passed]], site)[0], sign
 
 
@@ -295,13 +171,13 @@ def test_vo_is_deterministic():
 
 
 def test_the_agent_is_read_from_the_series_at_each_substep():
-    """Far for samples 0-2, then right ahead: sub-steps 0 and 1 (position at j, j + 1, velocity from j - 1 .. j + 2) are unchanged, the
-    rest react."""
+    """Far for samples 0-2, then standing on the walker's line 0.8 m ahead of where it is at sub-step 3, just outside the inflated radius:
+    sub-steps 0 and 1 (position at j, j + 1, velocity from j - 1 .. j + 2) are unchanged, the rest react."""
     far = series((1.9, -1.9), (0.0, 0.0), 10)
     jumping = far.copy()
-    jumping[3:] = [0.0, -1.0]
-    a = pass_substeps(WALKER, D, GOAL, 1.0, far, 0, "left", 0, 0.3, HALF_SIDE, 4)[0]
-    b = pass_substeps(WALKER, D, GOAL, 1.0, jumping, 0, "left", 0, 0.3, HALF_SIDE, 4)[0]
+    jumping[3:] = [0.0, -0.4]
+    a = vo_run([far], ["robot"], "left", steps=4)[0]
+    b = vo_run([jumping], ["robot"], "left", steps=4)[0]
     np.testing.assert_array_equal(a[:2], b[:2])
     assert np.abs(a[2:] - b[2:]).min() > 1e-4
 
@@ -342,7 +218,7 @@ def walk_run(others, kinds, speed=1.0, goal=GOAL, start=WALKER, steps=50, site=L
     radii = [contact + WALK_MARGIN_M for contact in contacts]
     start, goal = np.array(start, float), np.array(goal, float)
     v0 = speed * (goal - start) / np.linalg.norm(goal - start) if v0 is None else np.array(v0, float)
-    positions, v, _, _, _, avoiding = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, None, 0, None, 0, HALF_SIDE, steps,
+    positions, v, _, _, avoiding = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, None, 0, None, 0, HALF_SIDE, steps,
                                                        cap_multiplier=1.0)
     return positions, v, contacts, avoiding
 
@@ -491,7 +367,7 @@ def test_vo_side_of_a_candidate_is_judged_along_d():
     person = (np.array([1.0, 0.2]), np.array([-2.0, 1.0]))
     candidate, d = np.array([[0.0, 0.3]]), np.array([0.0, 1.0])
     for side, sign, allowed in (("right", -1, True), ("left", 1, False)):
-        _, _, _, ok, lr, closing = vo_assess(candidate, np.zeros(2), [person], [0.6], [0.3], 0, side, sign, candidate[0], np.array([0.0, 2.0]), d)
+        _, _, _, ok, lr, closing = vo_assess(candidate, np.zeros(2), [person], [0.6], [0.3], 0, side, sign, d)
         assert closing[0] and lr[0] == -1 and ok[0] == allowed
 
 
@@ -793,15 +669,3 @@ def test_gif_labels_each_frame_with_the_skill_that_moved_the_walker_there(tmp_pa
     assert load_episode(tmp_path, {trip["id"]: trip}, {trip["site"]: SITE})["skills"] == [None, "walk", "pass P2 behind"]
     (tmp_path / "plans.jsonl").write_text("".join(json.dumps({"time_s": p["time_s"], "positions_m": [], "reply": [[0, 0.1]]}) + "\n" for p in plans))
     assert load_episode(tmp_path, {trip["id"]: trip}, {trip["site"]: SITE})["skills"] is None
-
-
-def test_a_pass_started_inside_the_contact_distance_stays_finite():
-    """The LAAS robot (delta 0.484 m, the contact distance with a person) standing 0.25 m ahead of a walker that walked into it, and the degenerate |D| = 0 case: the walker
-    moving straight away from it at 1 / lambda = 0.5 m/s, inside the contact distance."""
-    robot = series((0.0, 0.25), (0.0, 0.0), 10)
-    positions, v, _, distances, nonfinite = pass_substeps(np.zeros(2), np.array([0.0, 1.0]), np.array([0.0, 1.6]), 1.0, robot, 0, "left", 0, 0.484,
-                                                          HALF_SIDE, 6)
-    assert np.isfinite(positions).all() and np.isfinite(v).all() and nonfinite == 0 and distances[-1] > 0.25
-    positions, v, _, _, nonfinite = pass_substeps(np.zeros(2), np.array([0.0, -0.5]), np.array([0.0, -1.6]), 0.5, series((0.0, 0.1), (0.0, 0.0), 10),
-                                                  0, "left", 0, 0.484, HALF_SIDE, 1)
-    assert np.isfinite(positions).all() and np.isfinite(v).all() and nonfinite == 1
