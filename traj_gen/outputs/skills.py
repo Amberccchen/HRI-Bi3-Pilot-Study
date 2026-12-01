@@ -328,11 +328,6 @@ def walk_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float,
     return np.array(positions), v
 
 
-def start_velocity(scene: Scene) -> np.ndarray:
-    """The walker's velocity (m/s) before its first decision: the heading and speed the scene's state gives."""
-    return scene.speed * np.array([np.cos(scene.heading), np.sin(scene.heading)])
-
-
 def skill_others(trip: dict) -> dict[str, str]:
     """The other agents of a trip as the skills read them: reply agent name (REPLY_AGENTS) -> agent id, in the trip's track order."""
     return {REPLY_AGENTS[agent_kind(a)]: a for a in trip["tracks"] if a != trip["agent"]}
@@ -463,7 +458,7 @@ class SkillPlanner(QueryPlanner):
         """The walker's position after one 0.4 s step of the chosen skill, and the requested speed (m/s, 0 for wait). Advances the
         planner's state, so it is called once per executed decision."""
         if self.velocity is None:  # the first decision starts from the motion the state gives
-            self.velocity, self.heading = start_velocity(scene), scene.heading
+            self.velocity, self.heading = scene.speed * np.array([np.cos(scene.heading), np.sin(scene.heading)]), scene.heading
         previous = self.current
         if value["skill"] != "continue":
             self.current = self.choice(value, scene)

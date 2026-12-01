@@ -9,6 +9,7 @@ radius of the goal, or at the end of the replay (the last index of the trip arra
 - RollingEpisode: re-query every execute_s of executed motion, each time in a fresh chat.
 - ConversationEpisode: the same in one growing chat.
 - BaselineEpisode: single shot without a model (straight, replay), one folder per trip.
+- ClosedLoopBaselineEpisode: rolling without a model (velocity_obstacle), one folder per trip.
 
 Status: ok, invalid_reply (an unusable reply: single shot at once, rolling after one retry),
 error (server or transport error, with the traceback in the manifest). Each episode folder holds
@@ -326,8 +327,5 @@ class ClosedLoopBaselineEpisode(BaselineFolders, RollingEpisode):
     """No model, closed loop: a rolling episode whose decision every execute_s is the planner's own from the scene (its positions get no
     reply), in one folder per trip. Used by the velocity_obstacle baseline."""
 
-    NO_REPLY = {}  # the value passed to the planner in place of a reply
-
     def decide(self, scene: Scene):
-        return self.NO_REPLY
-
+        return {}  # the value passed to the planner in place of a reply

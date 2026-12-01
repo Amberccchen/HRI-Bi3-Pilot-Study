@@ -18,7 +18,11 @@ from traj_gen.observation.scene import DT
 
 EXP = BASELINES["velocity_obstacle"]
 SPEED = STRAIGHT_LINE_SPEED_M_S["human"]
-CROSSING = lambda t: (1.6 - 0.8 * t, 0.2)  # a person crossing the walker's line from its right, 0.8 m/s
+
+
+def crossing_person(t):
+    """A person crossing the walker's line from its right, 0.8 m/s."""
+    return 1.6 - 0.8 * t, 0.2
 
 
 def run_episode(trip, tmp_path, planner=None) -> ClosedLoopBaselineEpisode:
@@ -59,7 +63,7 @@ class SkillWalk:
 def test_baseline_equals_the_skills_walk_at_the_straight_line_speed(tmp_path, units, new_walk):
     """A robot standing near the line and a crossing person, so the walk steers. The baseline matches both a new walk every step and walk
     then continue: the walk keeps no state across decisions but the velocity, so the two replies give the same motion."""
-    trip = walk_trip((0.25, 0.3), CROSSING)
+    trip = walk_trip((0.25, 0.3), crossing_person)
     base = run_episode(trip, tmp_path)
     skill = run_episode(trip, tmp_path, SkillWalk(trip, units, new_walk))
     assert len(base.track) == len(skill.track) and sum(p["walk_avoiding_substeps"] for p in base.plans) > 0

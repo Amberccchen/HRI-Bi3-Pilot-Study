@@ -6,7 +6,7 @@ from preprocessing.bi3_derived import SCORED_STEP
 from traj_gen.agents import STRAIGHT_LINE_SPEED_M_S
 from traj_gen.observation.scene import DT
 from traj_gen.outputs.planner import Planner, retime
-from traj_gen.outputs.skills import other_inputs, skill_others, start_velocity, walk_decision
+from traj_gen.outputs.skills import other_inputs, skill_others, walk_decision
 
 
 def real_path(trip: dict) -> np.ndarray:
@@ -47,7 +47,7 @@ class VelocityObstacleWalkPlanner(Planner):
     def positions(self, value, scene):
         """The position after one 0.4 s walk decision from the scene, and no raw speeds. Advances the planner's state."""
         if self.velocity is None:
-            self.velocity, self.heading = start_velocity(scene), scene.heading
+            self.velocity, self.heading = scene.speed * np.array([np.cos(scene.heading), np.sin(scene.heading)]), scene.heading
         series, contacts = other_inputs(self.trip, self.ids, scene.site)
         j = SCORED_STEP * (len(scene.track) - 1)  # the series sample at the scene's time
         substeps, self.velocity, avoiding = walk_decision(scene.track[-1], self.velocity, scene.goal_xy, self.speed, series, contacts, j, scene.site)
