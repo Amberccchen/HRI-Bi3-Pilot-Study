@@ -47,7 +47,7 @@ def all_trips(traversals, trials=GENERATION):
 def score(generated, real, contact, n_resamples=60, seed=0):
     drawn = P.comparison_draws(len(COMPARISON), n_resamples, seed)
     rows, resamples, plan = P.score_site(generated, real, contact, generation_trials=GENERATION, comparison_trials=COMPARISON,
-                                         comparison_resamples=drawn, seed=seed)
+                                         comparison_resamples=drawn, seed=seed, features=FEATURE_NAMES)
     return {(r["arm"], r["feature"]): r for r in rows}, resamples, plan
 
 
@@ -125,7 +125,7 @@ def test_brute_force_one_resample():
     n_resamples, seed = 40, 2
     drawn = P.comparison_draws(len(COMPARISON), n_resamples, seed)
     _, resamples, plan = P.score_site({"arm": generated}, real, contact, generation_trials=GENERATION, comparison_trials=COMPARISON,
-                                      comparison_resamples=drawn, seed=seed)
+                                      comparison_resamples=drawn, seed=seed, features=FEATURE_NAMES)
     sizes = [len([t for t in real if real[t]["trial"][1] == g]) for g in GENERATION]
     _, trial_draws, uniforms = P.generation_draws(sizes, n_resamples, P.trial_set_seed(seed, GENERATION))
     np.testing.assert_array_equal(trial_draws, plan["generation"][0]["draws"])

@@ -225,7 +225,8 @@ def score_site(generated: dict[str, dict[str, list[dict]]], real: dict[str, dict
             comparison trials, whatever the arms. Every traversal must be in a generation trial, and an arm may cover only some of them.
         comparison_resamples: (B, n comparison trials) indices of the comparison trials drawn in each resample (comparison_draws).
         seed: seed of the generation draws (trial_set_seed).
-        features: the trajectory_features names to score, FEATURE_NAMES by default (INTERACTION_FEATURE_NAMES may be added).
+        features: the trajectory_features names to score: FEATURE_NAMES, the default that every earlier caller gets, with or without
+            INTERACTION_FEATURE_NAMES.
 
     Returns:
         (rows, resamples, plan). rows has one row per arm and feature (features, then CONTACT) with "arm", "feature", the counts and

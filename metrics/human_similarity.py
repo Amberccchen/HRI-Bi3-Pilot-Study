@@ -89,7 +89,7 @@ def pass_record(xy, other_xy):
     Returns:
         dict with "encounter" (some step is on the approach, encounter_phases), "passed" (the distance is smallest at an inner
         sample k and the two move past each other there: along their relative motion from sample k-1 to k+1, the agent comes
-        towards the person before k and goes away after it; a person who turns back or stops short has not passed), "side" ("left" or
+        towards the person before k and goes away after it, so a person who turns back or stops short has not passed), "side" ("left" or
         "right": the side of the person's heading, from the central difference at the closest sample, that the agent is on; None
         when not passed or not moving there) and "person_first" (True when the person passes in front of the agent, ahead of it
         along its heading at the closest sample, False when behind; None unless passed at a crossing, CROSSING_MIN_SPEED_M_S and
@@ -98,7 +98,7 @@ def pass_record(xy, other_xy):
     approach, _ = encounter_phases(xy, other_xy)
     out = {"encounter": bool(approach.any()), "passed": False, "side": None, "person_first": None}
     distance = np.linalg.norm(other_xy - xy, axis=1)
-    k = int(np.argmin(distance)) if len(distance) else 0
+    k = int(np.argmin(distance))
     if not 0 < k < len(xy) - 1:
         return out
     before, after = other_xy[k - 1] - xy[k - 1], other_xy[k + 1] - xy[k + 1]
