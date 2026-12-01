@@ -1,6 +1,6 @@
 """Harnesses: everything that sets the model's prompts and loop, except the model, backend, effort, thinking, samples, concurrency and trips.
 
-A harness is eight settings:
+A harness is nine settings:
   episode     single_shot (one query at the trip start), rolling (re-plan every execute_s, each time in a fresh chat) or rolling_conv
               (the same in one growing conversation, harness.episodes.ConversationEpisode)
   output      the output mode: positions (one point per step in the world frame, outputs.positions.PositionPlanner), steer (a turn and a
@@ -18,17 +18,21 @@ A harness is eight settings:
   check       plan-check revision rounds, 0 = off (each plan is tested against the recorded futures, the first conflict is reported back).
               Only with prediction=true_future
   execute_s   executed motion between queries, rolling episodes only (DEFAULT_EXECUTE_S: 0.8 s, 0.4 s for vel1 and skills, 2.0 s for velseq). None for single shot
+  speed_limit whether a planned person's system prompt states the top walking speed as a number: False (the default) says only that the
+              person cannot walk faster than their top speed, True gives the number. The speed cap enforced in the code is the same either
+              way, and the robot's prompts always give its top speed. True goes only with a person framing
 
 Pairing rules: the scored-distance framings (observation.prompting.SCORED_DISTANCE_FRAMINGS) go only with steer, steer_vel and skills, and those only with them.
 The vel1 and velseq outputs have no person templates, so they go only with a robot framing, and skills only with a person framing. Skills run only in
-rolling_conv episodes at 0.4 s without plan check. The px units need a map.
+rolling_conv episodes at 0.4 s without plan check. The px units need a map. speed_limit=True goes only with a person framing.
 
 The experiment id (the run folder level above the framing) is derived from the settings (Harness.id), in this order:
   ss / rh (single_shot / rolling and rolling_conv), output, units, images, conv (rolling_conv), true_future / constvel_future, then check
-  (2 rounds) or check<N> (another count), then replan<execute_s>s when execute_s is not the output's default (for example
-rh_positions_px_bev_conv, rh_steer_px_bev_conv_true_future_replan1.2s).
+  (2 rounds) or check<N> (another count), then speed_limit (the default False adds nothing), then replan<execute_s>s when execute_s is
+not the output's default (for example rh_positions_px_bev_conv, rh_steer_px_bev_conv_true_future_replan1.2s, rh_skills_px_bev_conv_speed_limit).
 Framing is not in the id: it is the next folder level, <run>/<id>/<framing>/. Each harness writes its settings to
-<run>/<id>/<framing>/harness.json (HARNESS_FILE) when it first runs there.
+<run>/<id>/<framing>/harness.json (HARNESS_FILE) when it first runs there, and analysis rebuilds the experiments from these files
+(run_experiments). Files written before speed_limit existed are read through stored_harness, which keeps their folder names.
 
 PRESETS are named harnesses for either planned agent: each gives the framing per planned-agent kind. The run command takes preset names,
 picks the framing of the planned agent (a person, or the robot with --robot) and applies --overrides to each of them.
@@ -59,6 +63,7 @@ DEFAULT_EXECUTE_S = {"positions": 0.8, "steer": 0.8, "steer_vel": 0.8, "skills":
 # Outputs with templates for one planned-agent kind only: vel1 and velseq (deprecated) have only prompts/output/robot/, skills only
 # prompts/output/human/
 OUTPUT_KIND = {"vel1": "robot", "velseq": "robot", "skills": "human"}
+SPEED_LIMIT_ID = "speed_limit"  # the experiment id suffix of speed_limit=True
 
 
 @dataclass(frozen=True)
@@ -71,6 +76,7 @@ class Harness:
     prediction: str = "none"
     check: int = 0
     execute_s: float | None = None  # None: the output's default for a rolling episode
+    speed_limit: bool = False
 
     def __post_init__(self):
         for name, value, allowed in (("episode", self.episode, EPISODES), ("output", self.output, OUTPUTS), ("units", self.units, UNITS), ("images", self.images, IMAGES),
@@ -85,6 +91,11 @@ class Harness:
         if self.output == "skills" and (self.episode != "rolling_conv" or self.check or self.execute_s not in (None, DEFAULT_EXECUTE_S["skills"])):
             raise ValueError(f"output 'skills' runs only with episode=rolling_conv, check=0 and execute_s={DEFAULT_EXECUTE_S['skills']} (a skill choice every "
                              f"step in one conversation), got episode={self.episode!r}, check={self.check}, execute_s={self.execute_s}")
+        if not isinstance(self.speed_limit, bool):
+            raise ValueError(f"speed_limit must be true or false, got {self.speed_limit!r}")
+        if self.speed_limit and self.kind != "human":
+            raise ValueError(f"speed_limit=True is only for a planned person: the robot's prompts always state its top speed, so leave speed_limit "
+                             f"out with the framing {self.framing!r}")
         if self.units == "px" and "bev" not in IMAGES[self.images]:
             raise ValueError(f"units px are pixels of the map, so they need a map: images={self.images!r} has none")
         if isinstance(self.check, bool) or not isinstance(self.check, int) or self.check < 0:
@@ -108,9 +119,14 @@ class Harness:
 
     @property
     def id(self) -> str:
-        return self._id(self.prediction)
+        return self._id(self.prediction, self._speed_part)
 
-    def _id(self, prediction: str) -> str:
+    @property
+    def _speed_part(self) -> str | None:
+        """The id part of the speed_limit setting (None: no part)."""
+        return SPEED_LIMIT_ID if self.speed_limit else None
+
+    def _id(self, prediction: str, speed_part: str | None) -> str:
         parts = ["ss" if self.episode == "single_shot" else "rh", self.output, self.units, self.images]
         if self.episode == "rolling_conv":
             parts.append("conv")
@@ -118,17 +134,24 @@ class Harness:
             parts.append(prediction)
         if self.check:
             parts.append("check" if self.check == 2 else f"check{self.check}")
+        if speed_part:
+            parts.append(speed_part)
         if self.execute_s is not None and self.execute_s != DEFAULT_EXECUTE_S[self.output]:
             parts.append(f"replan{self.execute_s:g}s")
         return "_".join(parts)
 
     def experiment(self) -> Experiment:
         """The Experiment the episodes and planners run (the framing is passed to them separately)."""
-        return Experiment(self.id, OUTPUTS[self.output], self.units, IMAGES[self.images], EPISODES[self.episode], self.execute_s,
-                          base=self._id("none") if self.prediction == "constvel_future" else None,
-                          true_future=self.prediction == "true_future", check_rounds=self.check)
+        return self._experiment(self._speed_part)
+
+    def _experiment(self, speed_part: str | None) -> Experiment:
+        """The Experiment, with speed_part as the id part of the speed setting (stored_harness passes the old part of an old file)."""
+        return Experiment(self._id(self.prediction, speed_part), OUTPUTS[self.output], self.units, IMAGES[self.images], EPISODES[self.episode],
+                          self.execute_s, base=self._id("none", speed_part) if self.prediction == "constvel_future" else None,
+                          true_future=self.prediction == "true_future", check_rounds=self.check, speed_limit=self.speed_limit)
 
     def settings(self) -> dict:
+        """The settings as stored in harness.json (all of them, speed_limit included)."""
         return asdict(self)
 
 
@@ -159,8 +182,8 @@ DEFAULT_PRESET = "pilot_v2"
 
 
 def parse_overrides(items: list[str]) -> dict:
-    """KEY=VALUE strings as harness settings, with check as an integer and execute_s as a number. Raises ValueError on an unknown key, a
-    repeated key or a value of the wrong type (the allowed values are checked when the harness is made)."""
+    """KEY=VALUE strings as harness settings, with check as an integer, execute_s as a number and speed_limit as true or false. Raises
+    ValueError on an unknown key, a repeated key or a value of the wrong type (the allowed values are checked when the harness is made)."""
     names = [f.name for f in fields(Harness)]
     out = {}
     for item in items:
@@ -171,6 +194,11 @@ def parse_overrides(items: list[str]) -> dict:
             raise ValueError(f"override key {key!r} is not a harness setting: {', '.join(names)}")
         if key in out:
             raise ValueError(f"override key {key!r} is given twice")
+        if key == "speed_limit":
+            if value.lower() not in ("true", "false"):
+                raise ValueError(f"override speed_limit={value!r}: speed_limit takes true or false")
+            out[key] = value.lower() == "true"
+            continue
         try:
             out[key] = int(value) if key == "check" else float(value) if key == "execute_s" else value
         except ValueError:
@@ -185,7 +213,8 @@ def write_harness_file(run: Path, name: str, harness: Harness, overrides: dict, 
     if path.exists():
         stored = json.loads(path.read_text())["settings"]
         if stored != harness.settings():
-            changed = {k: (stored.get(k), v) for k, v in harness.settings().items() if stored.get(k) != v}
+            now = harness.settings()
+            changed = {k: (stored.get(k), now.get(k)) for k in {**stored, **now} if stored.get(k) != now.get(k)}
             raise ValueError(f"{path} holds other settings than harness {name} (stored, now: {changed}): start a new run folder")
         return
     if check_only:
@@ -194,13 +223,37 @@ def write_harness_file(run: Path, name: str, harness: Harness, overrides: dict, 
     path.write_text(json.dumps({"id": harness.id, "preset": name, "overrides": overrides, "settings": harness.settings()}, indent=2) + "\n")
 
 
+# The pace setting of the harness files written before speed_limit (files from before pace existed have neither key) -> (speed_limit, the id
+# part it gave). cap was the default and was not stored: the prompt gave the top speed as a number, and the id had no part. no_number is
+# the prompt of speed_limit=False. easy also gave the number, after a sentence asking for an easy, unhurried pace: it loads as
+# speed_limit=True, but this code does not reproduce that sentence. Analysis reads only an experiment's id and model fields.
+LEGACY_PACE = {"cap": (True, None), "easy": (True, "pace_easy"), "no_number": (False, "pace_nonumber")}
+
+
+def stored_harness(stored: dict) -> tuple[Harness, Experiment]:
+    """The harness and Experiment of a harness.json's contents. A file written before speed_limit existed has no speed_limit key, and a pace
+    key unless it was cap (LEGACY_PACE): it gives the speed_limit of its prompt's top-speed sentence, and an Experiment whose id is the
+    folder name it was written under."""
+    settings = dict(stored["settings"])
+    if "speed_limit" in settings:
+        harness = Harness(**settings)
+        return harness, harness.experiment()
+    pace = settings.pop("pace", "cap")
+    if pace not in LEGACY_PACE:
+        raise ValueError(f"pace={pace!r} is not one of the old pace settings {', '.join(LEGACY_PACE)}")
+    speed_limit, speed_part = LEGACY_PACE[pace]
+    harness = Harness(**settings, speed_limit=speed_limit)
+    return harness, harness._experiment(speed_part)
+
+
 def run_experiments(run: Path) -> dict[str, Experiment]:
-    """Experiment folder name -> Experiment, for every experiment folder of a run: from <id>/<framing>/harness.json, and the baseline
-    folders (harness.experiments.BASELINES). Raises ValueError when a harness.json's settings give another folder than the one it is in."""
+    """Experiment folder name -> Experiment, for every experiment folder of a run: from <id>/<framing>/harness.json (through stored_harness,
+    so old files load too), and the baseline folders (harness.experiments.BASELINES). Raises ValueError when a harness.json's settings give
+    another folder than the one it is in."""
     out = {name: exp for name, exp in BASELINES.items() if (run / name).is_dir()}
     for path in sorted(run.glob(f"*/*/{HARNESS_FILE}")):
         stored = json.loads(path.read_text())
-        exp = Harness(**stored["settings"]).experiment()
+        exp = stored_harness(stored)[1]
         folder, framing = path.parent.parent.name, path.parent.name
         if exp.id != folder or stored["settings"]["framing"] != framing:
             raise ValueError(f"{path}: its settings give the folder {exp.id}/{stored['settings']['framing']}, not {folder}/{framing}")

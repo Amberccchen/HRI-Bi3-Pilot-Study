@@ -10,7 +10,8 @@
   "framing": "neutral",
   "prediction": "none",
   "check": 0,
-  "execute_s": 0.8
+  "execute_s": 0.8,
+  "speed_limit": false
  },
  "think_max_tokens": 16384,
  "system": "You are the motion planner of a mobile robot that works in a room shared with people. From the state you are given you plan the robot's path.\n\nThe room is a square, 392 px on each side. All coordinates are in pixels of the attached top-down map, which is 448 x 448 pixels: the origin (0, 0) is the top-left corner of the image, u points right and v points down. The room is the square dark outline on the map; it spans u from 28 to 420 and v from 28 to 420.\nStations stand along the walls. They are fixed obstacles: neither the robot nor people pass through a station or leave the room.\nstation 2: (235, 392)\nstation 3: (246, 67)\nstation 5: (403, 269)\n\nThe robot is a holonomic disk of radius 27 px: it can move in any direction at any time, and its orientation does not matter. Its maximum speed is 34 px/s. If a plan asks for more, the robot keeps the path you gave but is slowed down to the maximum speed, so it falls behind the timing of your plan.\nTime advances in steps of 0.4 s. The robot has one goal station and has arrived when its centre is within 56 px of that station's position.",

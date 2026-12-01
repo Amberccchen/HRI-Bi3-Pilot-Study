@@ -28,6 +28,10 @@ from traj_gen.observation.scene import DT, PREDICT_S, PROMPT_HISTORY_S, Scene, p
 # scored_distances (person) and robot_scored_distances (robot): the scored contact and personal-space distances, and that waiting is allowed. Only with the steer, steer_vel and skills modes.
 FRAMINGS = {"neutral": "robot", "robot_scored_distances": "robot", "participant": "human", "scored_distances": "human"}
 SCORED_DISTANCE_FRAMINGS = {"scored_distances", "robot_scored_distances"}
+# The sentence of a planned person's system prompt on the top walking speed (prompts/speed_limit/human/<option>.txt): stated gives the top
+# speed as a number (speed_limit=True), unstated says only that the person cannot walk faster than their top speed (speed_limit=False, the
+# default). The robot's prompts always give its top speed.
+SPEED_LIMIT_PROMPTS = {True: "stated", False: "unstated"}
 
 
 @dataclass
@@ -40,8 +44,9 @@ class PromptBuilder:
     """Prompts for one framing, set of images and output mode. mode is a QueryPlanner (template, key, example, units, to_units,
     and kind, the planned agent's kind, which framing must be written for)."""
 
-    def __init__(self, framing: str, mode, images: tuple[str, ...], max_steps: int, predict: bool):
+    def __init__(self, framing: str, mode, images: tuple[str, ...], max_steps: int, predict: bool, speed_limit: bool = False):
         self.framing, self.mode, self.images, self.max_steps, self.predict, self.kind = framing, mode, images, max_steps, predict, mode.kind
+        self.speed_limit = speed_limit
         if FRAMINGS[framing] != self.kind:
             raise ValueError(f"framing {framing!r} is written for a planned {FRAMINGS[framing]}, not a {self.kind}")
         if (framing in SCORED_DISTANCE_FRAMINGS) != mode.scored_distance_framings:
@@ -64,7 +69,9 @@ class PromptBuilder:
         template = load_prompt("system", self.mode.system_template, self.kind)
         if self.kind == "robot":
             return template.format(robot_radius=u.len_text(radius), step=u.len_text(SPEED_CAP_M_S[self.kind] * DT), **fields)
-        return template.format(name=person_name(scene.agent), person_radius=u.len_text(radius), margin=u.len_text(ROOM_MARGIN_M[self.kind]), **fields)
+        top_speed = load_prompt("speed_limit", SPEED_LIMIT_PROMPTS[self.speed_limit], self.kind).format(speed_cap=fields["speed_cap"], unit=u.name)
+        return template.format(name=person_name(scene.agent), person_radius=u.len_text(radius), margin=u.len_text(ROOM_MARGIN_M[self.kind]),
+                               top_speed=top_speed, **fields)
 
     def captions(self, scene: Scene, kinds: tuple[str, ...]) -> str:
         """The "Attached images" block for the given kinds (empty without images)."""

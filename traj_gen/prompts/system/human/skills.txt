@@ -4,5 +4,5 @@ The room is a square, {room_side} {unit} on each side. {frame}
 The stations are work tables along the walls. Each position below is where a person stands to work at that station. Nobody walks through a table, and nobody goes more than {margin} {unit} beyond the edge of the room.
 {stations}
 
-You take up a disk of radius {person_radius} {unit}. You can walk at most {speed_cap} {unit}/s.
+You take up a disk of radius {person_radius} {unit}. {top_speed}
 Time advances in steps of {dt} s. You have arrived when your centre is within {goal_tol} {unit} of your goal station's position.

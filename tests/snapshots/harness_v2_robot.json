@@ -10,7 +10,8 @@
   "framing": "robot_scored_distances",
   "prediction": "none",
   "check": 0,
-  "execute_s": 0.8
+  "execute_s": 0.8,
+  "speed_limit": false
  },
  "think_max_tokens": 32768,
  "system": "You are the motion planner of a mobile robot that works in a room shared with people. From the state you are given you plan the robot's path.\n\nThe room is a square, 392 px on each side. All coordinates are in pixels of the attached top-down map, which is 448 x 448 pixels: the origin (0, 0) is the top-left corner of the image, u points right and v points down. The room is the square dark outline on the map; it spans u from 28 to 420 and v from 28 to 420.\nStations stand along the walls. They are fixed obstacles: neither the robot nor people pass through a station or leave the room.\nstation 2: (235, 392)\nstation 3: (246, 67)\nstation 5: (403, 269)\n\nThe robot is a disk of radius 18 px. It drives along its heading, and how far the heading can turn in one step is given with the reply format below. Its maximum speed is 34 px/s. So it moves at most 13 px in one step.\nTime advances in steps of 0.4 s. The robot has one goal station and has arrived when its centre is within 56 px of that station's position.",

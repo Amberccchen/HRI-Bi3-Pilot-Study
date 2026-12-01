@@ -24,10 +24,10 @@ def experiment(name: str, framing: str) -> Experiment:
     return Harness(**{"episode": "rolling_conv", "units": "px", "images": "bev", "framing": framing, **SETTINGS[name]}).experiment()
 
 
-def prompts(name: str, trip: dict, framing: str) -> str:
+def prompts(name: str, trip: dict, framing: str, speed_limit: bool = False) -> str:
     exp = experiment(name, framing)
     planner = exp.planner(exp, trip, framing, "think")
-    builder = PromptBuilder(framing, planner, exp.images, 20, exp.predict)
+    builder = PromptBuilder(framing, planner, exp.images, 20, exp.predict, speed_limit)
     track = np.asarray(trip["tracks"][trip["agent"]], float)[: trip["start_index"] + 1, :2]
     scene = Scene(trip, SITE, trip["start_index"], track, track_motion(track))
     return builder.system(scene) + "\n" + builder.first(scene).text
@@ -44,8 +44,9 @@ def test_scored_distance_framings_go_only_with_the_steer_modes():
 
 
 def test_person_steer_prompt_gives_only_the_top_speed_and_a_person_scale_example():
-    """The person steer prompt must not state the largest step (people asked for exactly it), while the robot one keeps its stated 13 px (0.12 m at 112 px/m)."""
-    person = prompts("steer", person_trip(), "scored_distances")
+    """The person steer prompt must not state the largest step (people asked for exactly it), while the robot one keeps its stated 13 px (0.12 m at 112 px/m).
+    The top speed is stated with speed_limit only."""
+    person = prompts("steer", person_trip(), "scored_distances", speed_limit=True)
     assert "You can walk at most 168 px/s." in person and "px in one step" not in person and "maximum" not in person
     assert '{"steps": [[0, 45], [-15, 45], [0, 0]]}' in person and "at most 131 degrees" in person
     robot = prompts("steer", robot_trip(), "robot_scored_distances")
