@@ -72,7 +72,7 @@ def test_new_harness_files_store_speed_limit(tmp_path):
 
 
 def old_harness_file(run, folder: str, pace: str | None) -> None:
-    """A harness.json as written before speed_limit: no speed_limit key, and pace only when it was not cap (3ff390c)."""
+    """A harness.json as written before speed_limit: no speed_limit key, and pace only when it was not cap."""
     settings = {"episode": "rolling_conv", "output": "positions", "units": "px", "images": "bev", "framing": "participant", "prediction": "none",
                 "check": 0, "execute_s": 0.8, **({"pace": pace} if pace else {})}
     path = run / folder / "participant" / HARNESS_FILE

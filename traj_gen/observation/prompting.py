@@ -47,10 +47,6 @@ class PromptBuilder:
     def __init__(self, framing: str, mode, images: tuple[str, ...], max_steps: int, predict: bool, speed_limit: bool = False):
         self.framing, self.mode, self.images, self.max_steps, self.predict, self.kind = framing, mode, images, max_steps, predict, mode.kind
         self.speed_limit = speed_limit
-        if speed_limit not in SPEED_LIMIT_PROMPTS:
-            raise ValueError(f"speed_limit must be True or False, got {speed_limit!r}")
-        if speed_limit and self.kind != "human":
-            raise ValueError("speed_limit=True is only for a planned person: the robot's prompts always state its top speed")
         if FRAMINGS[framing] != self.kind:
             raise ValueError(f"framing {framing!r} is written for a planned {FRAMINGS[framing]}, not a {self.kind}")
         if (framing in SCORED_DISTANCE_FRAMINGS) != mode.scored_distance_framings:
