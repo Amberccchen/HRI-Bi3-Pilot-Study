@@ -76,7 +76,7 @@ def test_a_velocity_reply_gives_the_same_path_in_either_units():
 def test_metre_prompts_name_metres_and_the_metre_axes_only(output, framing):
     """Every number and axis word must follow the units: a pixel number or a u/v axis left in a metre prompt would render without an error."""
     planner, scene = setup(output, "m", framing, person_trip())
-    builder = PromptBuilder(framing, planner, ("bev",), 20, False)
+    builder = PromptBuilder(framing, planner, ("bev",), 20, False, speed_limit=True)  # the prompt that states the top speed as a number
     text = builder.system(scene) + "\n" + builder.first(scene).text + "\n" + builder.followup(scene, 2.0).text
     assert " px" not in text and "pixel" not in text and "+u" not in text and "+v" not in text
     assert "You can walk at most 1.50 m/s." in text and "Your goal: station 3 at (0.10, 1.65)" in text

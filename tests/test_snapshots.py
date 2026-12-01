@@ -53,7 +53,7 @@ def render(case: str) -> dict:
     trip = person_trip() if harness.kind == "human" else robot_trip()
     track, start = np.asarray(trip["tracks"][trip["agent"]], float)[:, :2], trip["start_index"]
     planner = exp.planner(exp, trip, harness.framing, "think")
-    builder = PromptBuilder(harness.framing, planner, exp.images, planner.max_steps(len(trip["time"]) - start - 1), exp.predict)
+    builder = PromptBuilder(harness.framing, planner, exp.images, planner.max_steps(len(trip["time"]) - start - 1), exp.predict, exp.speed_limit)
     scene = Scene(trip, SITE, start, track[: start + 1], track_motion(track[: start + 1]))
     later = Scene(trip, SITE, start + FOLLOWUP_STEPS, track[: start + FOLLOWUP_STEPS + 1], track_motion(track[: start + FOLLOWUP_STEPS + 1]))
     system, first = builder.system(scene), builder.first(scene).text
