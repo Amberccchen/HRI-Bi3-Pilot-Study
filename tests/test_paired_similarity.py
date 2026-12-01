@@ -299,3 +299,28 @@ def test_pass_agreement_counts_and_chance():
     assert side["agreement_lo"] <= 0.75 <= side["agreement_hi"]
     assert rows[("robot", "crossing order")]["n_traversals"] == 0  # no crossing: the order is undefined
     assert rows[("human", "side")]["n_traversals"] == 0
+
+
+def test_pass_agreement_chance_with_mixed_real_sides_and_sample_counts():
+    # Two traversals per trial: the real person passed left in the first and right in the second. Generated: one sample, left, in the
+    # first; three samples, left, right, right, in the second. Per trial: agreement (1 + 2/3) / 2, p_real 1/2, p_gen (1 + 1/3) / 2.
+    real, generated = {}, {}
+    for g in GENERATION:
+        for k, (real_side, sides) in enumerate([("left", ["left"]), ("right", ["left", "right", "right"])]):
+            t = f"{g}_{k}"
+            real[t] = {"trial": ("laas", g), "pass_robot": passing(real_side), "pass_human": passing(None, encounter=False, passed=False)}
+            generated[t] = [{"pass_robot": passing(s), "pass_human": passing(None, passed=False)} for s in sides]
+    side = next(r for r in P.pass_agreement({"arm": generated}, real, n_resamples=20, seed=0) if (r["agent"], r["measure"]) == ("robot", "side"))
+    p_gen = (1 + 1 / 3) / 2
+    assert side["agreement"] == pytest.approx((1 + 2 / 3) / 2)
+    assert side["chance"] == pytest.approx(0.5 * p_gen + 0.5 * (1 - p_gen))
+    assert side["n_samples"] == 4 * len(GENERATION)
+
+
+def test_pass_agreement_has_no_interval_below_the_minimum_trials():
+    trials = GENERATION[:P.MIN_GENERATION_TRIALS - 1]
+    real = {g: {"trial": ("laas", g), "pass_robot": passing("left"), "pass_human": passing("left")} for g in trials}
+    generated = {g: [{"pass_robot": passing("left"), "pass_human": passing("right")}] for g in trials}
+    for r in P.pass_agreement({"arm": generated}, real, n_resamples=20, seed=0):
+        if r["measure"] == "side":
+            assert r["n_traversals"] == len(trials) and np.isnan(r["agreement_lo"]) and np.isnan(r["agreement_hi"])

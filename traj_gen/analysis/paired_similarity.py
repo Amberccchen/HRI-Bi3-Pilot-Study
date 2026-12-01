@@ -72,6 +72,7 @@ RESAMPLES = 1000      # default number of paired resamples
 # interval would leave out the variation between traversals and between pairs. Such arms get point values only.
 MIN_GENERATION_TRIALS = 5
 CONTACT = "contact"
+PANELS_PER_ROW = 5  # figure panels per row, so that the interaction features wrap onto further rows
 ALL_TRIALS = "all generation trials"
 UNITS = {"speed": "m/s", "turning_angle": "deg", "min_distance_robot": "m", "min_distance_human": "m", "path_efficiency": "ratio",
          **{f"approach_share_{a}": "share of steps" for a in OTHER_AGENTS},
@@ -320,11 +321,13 @@ def pass_agreement(generated: dict[str, dict[str, list[dict]]], real: dict[str, 
 
     A traversal counts for an agent and a measure when the real person had an encounter with the agent, passed it, and the measure
     is defined for that pass (pass_record: the side always, the crossing order only at a crossing). Each generated sample that
-    passed the agent with the measure defined is compared with the real pass. A traversal's agreement is the share of such samples
-    that agree, and the arm's agreement is the mean over its traversals. Chance agreement is p_real p_gen + (1 - p_real)(1 - p_gen),
-    with p the share of positive values (left passes, or passing in front) over the same traversals, each traversal weighted once.
-    The interval resamples the generation trials the arm covers with replacement, from a generator seeded by the seed and the
-    sorted trial names, and is left empty below MIN_GENERATION_TRIALS trials.
+    passed the agent with the measure defined is compared with the real pass, whether or not the generated person was itself on an
+    approach: the real person's situation picks the traversal, and the generated person is read wherever it went by. A traversal's
+    agreement is the share of such samples that agree, and the arm's agreement is the mean over its traversals. Chance agreement is
+    p_real p_gen + (1 - p_real)(1 - p_gen), with p the share of positive values (left passes, or passing in front) over the same
+    traversals, each traversal weighted once. The interval resamples, with replacement, the generation trials of the compared
+    traversals of that agent and measure (often fewer than the arm covers, for the crossing order), from a generator seeded by the
+    seed and the sorted trial names, and is left empty below MIN_GENERATION_TRIALS such trials.
 
     Args:
         generated: {arm: {trip id: records}} as for score_site, the records with "pass_robot" and "pass_human" (trajectory_features).
@@ -434,16 +437,23 @@ def generated_moves(eps: pd.DataFrame, trips: dict) -> dict[str, dict[str, list[
 
 
 def figure(table: pd.DataFrame, path: Path) -> None:
-    """One panel per feature and contact, a row per site, a marker per arm at D with its 95% resampling interval (none for an arm with
-    too few generation trials). With an exclusion variant, its markers are hollow and drawn just below."""
+    """One panel per feature and contact, a row per site (wrapped onto further rows past PANELS_PER_ROW panels), a marker per arm at D
+    with its 95% resampling interval (none for an arm with too few generation trials). With an exclusion variant, its markers are
+    hollow and drawn just below."""
     arms = list(dict.fromkeys(table.arm))
     sites = list(dict.fromkeys(table.site))
     variants = list(dict.fromkeys(table.variant))
     features = list(dict.fromkeys(table.feature))
-    fig = Figure(figsize=(3.0 * len(features), 0.8 + (0.4 * len(arms) + 0.6) * len(sites)), dpi=150, layout="constrained")
-    grid = fig.subplots(len(sites), len(features), sharey=True, sharex="col", squeeze=False)
+    columns = min(len(features), PANELS_PER_ROW)
+    rows_per_site = -(-len(features) // columns)
+    fig = Figure(figsize=(3.0 * columns, 0.8 + (0.4 * len(arms) + 0.6) * len(sites) * rows_per_site), dpi=150, layout="constrained")
+    grid = fig.subplots(len(sites) * rows_per_site, columns, sharey=True, sharex="col" if rows_per_site == 1 else False, squeeze=False)
+    for ax in grid.ravel():
+        ax.set_visible(False)
     for s, site in enumerate(sites):
-        for ax, f in zip(grid[s], features):
+        for k, f in enumerate(features):
+            ax = grid[s * rows_per_site + k // columns][k % columns]
+            ax.set_visible(True)
             ax.axvline(0, color=INK, lw=1)
             for v, variant in enumerate(variants):
                 for a, arm in enumerate(arms):
@@ -458,7 +468,7 @@ def figure(table: pd.DataFrame, path: Path) -> None:
             difference = "generated minus real rate" if f == CONTACT else "generated W1 minus real W1\nto the comparison set"
             style(ax, f"{difference} ({UNITS[f]})" if f in UNITS else difference)
             ax.set_title(f"{site}: {PANELS[f]}", loc="left", fontsize=10, color=INK)
-        grid[s][0].set_ylim(len(arms) - 0.5, -0.5)
+    grid[0][0].set_ylim(len(arms) - 0.5, -0.5)
     if len(variants) > 1:
         handles = [Line2D([], [], marker="o", ls="", ms=7, color=INK, mfc=INK if v == 0 else "white", label=name) for v, name in enumerate(variants)]
         fig.legend(handles=handles, loc="outside lower center", ncol=len(handles), fontsize=9, frameon=False)

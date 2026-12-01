@@ -88,7 +88,8 @@ def pass_record(xy, other_xy):
 
     Returns:
         dict with "encounter" (some step is on the approach, encounter_phases), "passed" (the distance is smallest at an inner
-        sample, so the person went past the agent rather than stopping short of it or starting beside it), "side" ("left" or
+        sample k and the two move past each other there: along their relative motion from sample k-1 to k+1, the agent comes
+        towards the person before k and goes away after it; a person who turns back or stops short has not passed), "side" ("left" or
         "right": the side of the person's heading, from the central difference at the closest sample, that the agent is on; None
         when not passed or not moving there) and "person_first" (True when the person passes in front of the agent, ahead of it
         along its heading at the closest sample, False when behind; None unless passed at a crossing, CROSSING_MIN_SPEED_M_S and
@@ -99,6 +100,9 @@ def pass_record(xy, other_xy):
     distance = np.linalg.norm(other_xy - xy, axis=1)
     k = int(np.argmin(distance)) if len(distance) else 0
     if not 0 < k < len(xy) - 1:
+        return out
+    before, after = other_xy[k - 1] - xy[k - 1], other_xy[k + 1] - xy[k + 1]
+    if not np.dot(before, after - before) < 0 < np.dot(after, after - before):
         return out
     out["passed"] = True
     heading = (xy[k + 1] - xy[k - 1]) / (2 * STEP_S)
@@ -134,10 +138,10 @@ def trajectory_features(xy, robot_xy, other_human_xy, stratum, trial, *, min_dis
         "min_distance_human" (1,) in metres. Also one per name in INTERACTION_FEATURE_NAMES: "path_efficiency" (1,),
         the straight-line distance from the first to the last position over the path length (empty for a path of length 0);
         "approach_share_<agent>" (1,), the share of steps on the approach to the agent (encounter_phases); and
-        "speed_<phase>_<agent>" and "turning_angle_<phase>_<agent>", the speeds and turning angles whose previous step is
-        on the approach (phase "approach") or after an approach (phase "after"). A speed belongs to its step; a turning
-        angle at sample i to the step from i-1 to i, the last step of its incoming displacement. Agent is "robot" or
-        "human" (the other person). And "pass_robot" and "pass_human", each a pass_record.
+        "speed_<phase>_<agent>" and "turning_angle_<phase>_<agent>", the speeds and turning angles classed as on the
+        approach (phase "approach") or after an approach (phase "after"): the speed of step i by step i-1, and the turning
+        angle at sample c by step c-1, the last step of its incoming displacement. Agent is "robot" or "human" (the other
+        person). And "pass_robot" and "pass_human", each a pass_record.
     """
     if min_displacement_m <= 0:
         raise ValueError(f"min_displacement_m must be positive, got {min_displacement_m}")

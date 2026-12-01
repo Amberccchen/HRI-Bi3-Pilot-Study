@@ -235,3 +235,25 @@ def test_crossing_order():
     assert pass_record(me, early)["person_first"] is False
     head_on = walk([4, 0.3], [-1.25, 0], 9)
     assert pass_record(me, head_on)["person_first"] is None
+
+
+def test_turning_back_or_stopping_short_is_not_a_pass():
+    agent = np.tile([3.0, 0.0], (7, 1))
+    turned_back = np.array([(0, 0), (0.5, 0), (1, 0), (1.5, 0), (2, 0), (1.6, 0.3), (1.2, 0.6)], float)
+    stopped = np.array([(0, 0), (0.5, 0), (1, 0), (1.5, 0), (2, 0), (2, 0), (2, 0)], float)
+    for xy in (turned_back, stopped):
+        record = pass_record(xy, agent)
+        assert record["encounter"] and not record["passed"] and record["side"] is None
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 5])
+def test_short_trajectories_give_consistent_interaction_features(n):
+    xy = walk([0, 0], [1, 0], n)
+    robot = np.tile([1.0, 0.3], (n, 1))
+    f = trajectory_features(xy, robot, robot, "all", "rec", min_displacement_m=0.15)
+    for agent in ("robot", "human"):
+        for phase in ("approach", "after"):
+            assert len(f[f"speed_{phase}_{agent}"]) <= max(n - 2, 0)
+            assert len(f[f"turning_angle_{phase}_{agent}"]) <= max(n - 4, 0)
+        assert f[f"approach_share_{agent}"].size == (1 if n > 1 else 0)
+    assert f["path_efficiency"].size == (1 if n > 1 else 0)
