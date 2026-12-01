@@ -223,11 +223,10 @@ def write_harness_file(run: Path, name: str, harness: Harness, overrides: dict, 
     path.write_text(json.dumps({"id": harness.id, "preset": name, "overrides": overrides, "settings": harness.settings()}, indent=2) + "\n")
 
 
-# The pace setting of the harness files written before speed_limit (pace came in with commit 3ff390c, and files from before it have neither
-# key) -> (speed_limit, the id part it gave). cap was the
-# default and was not stored: the prompt gave the top speed as a number, and the id had no part. no_number is the prompt of speed_limit=False.
-# easy also gave the number, after a sentence asking for an easy, unhurried pace: it loads as speed_limit=True, but this code does not
-# reproduce its wording (prompts/pace/human/easy.txt at 3ff390c has it). Analysis reads only an experiment's id and model fields.
+# The pace setting of the harness files written before speed_limit (files from before pace existed have neither key) -> (speed_limit, the id
+# part it gave). cap was the default and was not stored: the prompt gave the top speed as a number, and the id had no part. no_number is
+# the prompt of speed_limit=False. easy also gave the number, after a sentence asking for an easy, unhurried pace: it loads as
+# speed_limit=True, but this code does not reproduce that sentence. Analysis reads only an experiment's id and model fields.
 LEGACY_PACE = {"cap": (True, None), "easy": (True, "pace_easy"), "no_number": (False, "pace_nonumber")}
 
 

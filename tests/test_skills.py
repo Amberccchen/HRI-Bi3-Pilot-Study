@@ -14,8 +14,8 @@ from traj_gen.harness.episodes import save_trajectory
 from traj_gen.harness.presets import PRESETS
 from traj_gen.observation.prompting import PromptBuilder
 from traj_gen.observation.scene import Scene, track_motion
-from traj_gen.outputs.skills import (SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, WALK_MARGIN_M, candidate_velocities, crossing, side_is_free, vo_assess,
-                                     vo_pass_substeps, wait_substeps, walk_substeps)
+from traj_gen.outputs.skills import (PASS_CAP_MULTIPLIER, SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, WALK_MARGIN_M, candidate_velocities, crossing,
+                                     side_is_free, vo_assess, vo_pass_substeps, wait_substeps, walk_substeps)
 
 LAAS_SITE = {**SITE, "footprint_m": [0.668, 0.668]}  # the PR2 at LAAS
 HALF_SIDE = 2.0  # the 3.5 m room: walls 2.0 m from the centre
@@ -58,7 +58,7 @@ def vo_run(others, kinds, side, passed=0, speed=1.0, goal=GOAL, start=WALKER, st
     radii = [contact + VO_MARGIN_M[k] for contact, k in zip(contacts, kinds)]
     start, goal = np.array(start, float), np.array(goal, float)
     v0 = speed * (goal - start) / np.linalg.norm(goal - start) if v0 is None else np.array(v0, float)
-    positions, _, sign, distances, _ = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, passed, 0, side, sign, HALF_SIDE, steps)
+    positions, _, sign, distances, _ = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, passed, 0, side, sign, HALF_SIDE, steps, PASS_CAP_MULTIPLIER)
     return positions, distances, pair_distances("human0", ids[kinds[passed]], site)[0], sign
 
 
@@ -218,8 +218,7 @@ def walk_run(others, kinds, speed=1.0, goal=GOAL, start=WALKER, steps=50, site=L
     radii = [contact + WALK_MARGIN_M for contact in contacts]
     start, goal = np.array(start, float), np.array(goal, float)
     v0 = speed * (goal - start) / np.linalg.norm(goal - start) if v0 is None else np.array(v0, float)
-    positions, v, _, _, avoiding = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, None, 0, None, 0, HALF_SIDE, steps,
-                                                       cap_multiplier=1.0)
+    positions, v, _, _, avoiding = vo_pass_substeps(start, v0, goal, speed, others, radii, contacts, None, 0, None, 0, HALF_SIDE, steps, 1.0)
     return positions, v, contacts, avoiding
 
 
@@ -295,8 +294,7 @@ def test_walk_braking_for_a_wall_is_not_counted_as_avoiding():
 def test_vo_walker_close_behind_a_standing_robot_off_its_line_gets_past_without_contact(start_y, robot_x, side, v0):
     """A walker close behind a standing robot that sits just off its line on the unchosen side (robot at (-0.3, 0), walker at (0, -0.9)
     moving (0, 1.2), side "right": the robot should end on the walker's right, so the walker would pass left of it). Since a candidate that
-    does not close on the passed agent is never excluded by the side rule (approved by the user on 2026-11-30, open-loop evidence in
-    bi3_skill_gen/full_study/contact_cause/FINDINGS.md, "Walk with avoidance plus the pass side fix"), the walker may sidestep away and pass
+    does not close on the passed agent is never excluded by the side rule, the walker may sidestep away and pass
     with the robot on the unchosen side from these starts: collision-freedom comes before the side. Checks that it gets past (the closest
     approach is inside the run) without contact. test_vo_walker_further_behind_keeps_the_side covers the start from which the side is kept."""
     robot = series((robot_x, 0.0), (0.0, 0.0))

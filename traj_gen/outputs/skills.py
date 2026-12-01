@@ -38,7 +38,7 @@ from traj_gen.outputs.planner import QueryPlanner
 SUB_DT = 1 / INPUT_HZ  # s per sub-step of a skill. SCORED_STEP sub-steps make one 0.4 s decision
 CROSSING_MIN_SPEED_M_S = 0.15     # an agent at least this fast can be crossed in front of or behind
 CROSSING_ANGLES_DEG = (45.0, 135.0)  # ... when its direction of travel is within this range of the walker's direction to its goal
-# The walker's speed in a pass is capped at this times the chosen speed: Helbing's v_max = 1.3 v0, PySocialForce's max_speed_multiplier.
+# The walker's speed in a pass is capped at this times the chosen speed: Helbing's v_max = 1.3 v0.
 PASS_CAP_MULTIPLIER = 1.3
 # Velocity obstacle pass.
 # Time horizon: a convention, not a measurement. The RVO2 library examples use 5 s (Blocks, Roadmap) and 10 s (Circle) (github.com/snape/RVO2 examples).
@@ -47,15 +47,11 @@ VO_HORIZON_S = 5.0
 # Pacchierotti, Christensen and Jensfelt 2006 (RO-MAN, "Evaluation of passing distance for social robots") and above the 0.2 m discomfort distance of
 # Chen, Liu, Kreiss and Alahi 2019 (ICRA, CrowdNav). Not a measured pedestrian gap.
 VO_MARGIN_M = {"robot": 0.3, "human": 0.3}
-# Edge-to-edge margin added to the contact distance in walk, for both kinds of agent. The coordinator's choice from an open-loop replay test of
-# the recorded replies, not a published value: /persistent/projects/HRI/scratchpad/bi3_skill_gen/full_study/contact_cause/FINDINGS.md, section
-# "Walk with avoidance".
+# Edge-to-edge margin added to the contact distance in walk, for both kinds of agent. Chosen from an open-loop replay test of the recorded
+# replies, not a published value.
 WALK_MARGIN_M = 0.1
 # s * m/s. van den Berg, Lin and Manocha 2008 give the penalty form w / tc + |v_pref - v| but no value for w.
 VO_PENALTY_WEIGHT = 1.0
-# The penalty is infinite for a candidate that closes on an agent whose inflated radius the walker is already inside (time to collision 0),
-# and the source does not rank such candidates. Adjustment: vo_select ranks them after every other candidate by the same penalty form
-# against the contact radius, and those already inside the contact radius last, by their speed toward the agent's centre.
 # Maximum acceleration (m/s^2) of the walker in a pass, the bound of the admissible set of van den Berg, Lin and Manocha 2008 (Sec. IV-B):
 # AV(v) = {v' : |v'| < v_max and |v' - v| < a_max dt}, with v the walker's current velocity and dt = SUB_DT. The value is a convention, not a
 # measured limit for passing: above the mean start-up acceleration of pedestrians at signal-controlled crosswalks, 0.14 g (about 1.4 m/s^2)
@@ -236,7 +232,7 @@ def vo_select(candidates: np.ndarray, target: np.ndarray, ttc: np.ndarray, ttc_c
 
 def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float, others: list[np.ndarray], radii: list[float],
                      contacts: list[float], passed: int | None, j: int, side: str | None, sign: int, half_side: float, n: int,
-                     cap_multiplier: float = PASS_CAP_MULTIPLIER) -> tuple[np.ndarray, np.ndarray, int, np.ndarray, int]:
+                     cap_multiplier: float) -> tuple[np.ndarray, np.ndarray, int, np.ndarray, int]:
     """n sub-steps of SUB_DT of a pass with a velocity obstacle and sampled velocity selection. The velocity obstacle: Fiorini and Shiller 1998,
     "Motion planning in dynamic environments using velocity obstacles", Int. J. Robotics Research 17(7):760. Sampled selection with a
     time-to-collision penalty over the admissible set of velocities reachable under a maximum acceleration: van den Berg, Lin and Manocha
@@ -259,13 +255,11 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
     at the goal), and the walker passes in front of the agent when q . v_agent > 0. A closing candidate (w . p < 0) is excluded when it puts
     the agent on the wrong side. A candidate that does not close on the passed agent is never excluded by the side rule, for all four
     sides: its q is p, the agent's side now, so while the agent was on the wrong side along d every non-closing velocity would be excluded,
-    including the collision-free ones, and a slow walker crept into contact (FINDINGS.md of full_study/contact_cause, "side rule excluded
-    a collision-free velocity"). No candidate is excluded while the walker is past the agent along d ((agent - xy) . d <= 0, which
+    including the collision-free ones, and a slow walker crept into contact. No candidate is excluded while the walker is past the agent along d ((agent - xy) . d <= 0, which
     includes an agent coming from behind until it draws level). The side fallback's grid targets keep the closest-approach judgment
     (vo_assess) without this exception. "left" / "right" keep sign at +1 / -1.
     "in front" / "behind" use the in front / behind rule while the agent moves at CROSSING_MIN_SPEED_M_S or more, and store the left /
-    right sign of the chosen velocity when it closes. Below that speed they keep the stored sign (no constraint while it is 0, as before the
-    first closing choice). Selection: vo_select over the candidates that keep the walls and the side. When none keeps the side, the
+    right sign of the chosen velocity when it closes. Below that speed they keep the stored sign (no constraint while it is 0). Selection: vo_select over the candidates that keep the walls and the side. When none keeps the side, the
     walker steers toward the side: vo_select over the unbounded velocities (grid_velocities) that keep the side and the room gives a target,
     and vo_select over the wall-keeping candidates with that target in place of the preferred velocity is taken (an adjustment of the side
     rule to the bound). With no such target the side is dropped, and with no wall-keeping candidate the one that overshoots the walls least
@@ -465,7 +459,7 @@ class SkillPlanner(QueryPlanner):
             passed = ids.index(self.others[c["agent"]])
             substeps, self.velocity, self.sign, distances, _ = vo_pass_substeps(xy, self.velocity, goal, c["speed_m_s"], series, radii, contacts,
                                                                                 passed, j, c["side"], self.sign, room_half_side(scene.site, "human"),
-                                                                                SCORED_STEP)
+                                                                                SCORED_STEP, PASS_CAP_MULTIPLIER)
             if value["skill"] == "pass":
                 self.passes.append({"start_s": scene.time_s, "agent": c["agent"], "side": c["side"], "delta_m": c["delta_m"],
                                     "margin_m": margins[passed], "closest_m": np.inf})
