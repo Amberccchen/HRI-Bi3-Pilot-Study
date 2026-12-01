@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from metrics.human_similarity import FEATURE_NAMES, STEP_S, feature_distances, trajectory_features
+from metrics.human_similarity import FEATURE_NAMES, STEP_S, encounter_phases, feature_distances, pass_record, trajectory_features
 from traj_gen.analysis.analyze import move_features
 
 FAR = np.array([100.0, 100.0])  # another agent too far away to matter
@@ -166,3 +166,72 @@ def test_reference_does_not_depend_on_the_generated_values_or_the_bootstrap_seed
     one = compare(first, real, pool, seed=1, per_trial=10)["speed"]
     two = compare(second, real, pool, seed=2, per_trial=10)["speed"]
     assert (one.reference_median, one.reference_interval) == (two.reference_median, two.reference_interval)
+
+
+def walk(start, velocity, n):
+    """(n, 2) positions from start at a constant velocity (m/s), every STEP_S."""
+    return np.asarray(start, float) + np.outer(np.arange(n) * STEP_S, velocity)
+
+
+def test_head_on_encounter_phases():
+    # The other agent comes head on at 1 m/s with 0.5 m of lateral offset, 8.2 m away. The closest pass is 0.5 m. It is within
+    # 3 s from step 3 (3.0 - 0.4 * 0.75 s ahead) and the two pass during step 10, so the approach is steps 3-10 and the 3 s after
+    # it steps 11-18.
+    me, other = walk([0, 0], [1, 0], 25), walk([8.2, 0.5], [-1, 0], 25)
+    approach, after = encounter_phases(me, other)
+    np.testing.assert_array_equal(np.flatnonzero(approach), np.arange(3, 11))
+    np.testing.assert_array_equal(np.flatnonzero(after), np.arange(11, 19))
+
+
+def test_no_encounter_with_a_wide_pass_or_a_receding_agent():
+    me = walk([0, 0], [1, 0], 25)
+    wide = walk([8.2, 1.5], [-1, 0], 25)       # passes 1.5 m away
+    receding = walk([0.5, 0.2], [1.5, 0], 25)  # close but moving away faster
+    for other in (wide, receding):
+        approach, after = encounter_phases(me, other)
+        assert not approach.any() and not after.any()
+
+
+def test_interaction_split_assigns_speeds_and_turns_to_the_previous_step():
+    # The corner path at 1.25 m/s, with a standing robot at (2.6, 0.4): steps 0-4 close on it with a predicted pass under 1 m,
+    # step 5 moves away, so steps 5-7 are after the approach. A speed belongs to the step before its own, a turning angle at sample
+    # c to step c - 1.
+    xy = np.array([(0, 0), (0.5, 0), (1, 0), (1.5, 0), (2, 0), (2, 0.5), (2, 1), (2, 1.5), (2, 2)], float)
+    robot = np.tile([2.6, 0.4], (len(xy), 1))
+    far = np.tile(FAR, (len(xy), 1))
+    f = trajectory_features(xy, robot, far, "all", "rec", min_displacement_m=0.15)
+    np.testing.assert_allclose(f["turning_angle_approach_robot"], [0, 45, 90, 45], atol=1e-9)
+    np.testing.assert_allclose(f["turning_angle_after_robot"], [0], atol=1e-9)
+    np.testing.assert_allclose(f["speed_approach_robot"], [1.25] * 5)
+    np.testing.assert_allclose(f["speed_after_robot"], [1.25] * 2)
+    np.testing.assert_allclose(f["approach_share_robot"], [5 / 8])
+    for name in ("speed_approach_human", "turning_angle_approach_human", "speed_after_human", "turning_angle_after_human"):
+        assert f[name].size == 0
+    np.testing.assert_allclose(f["approach_share_human"], [0.0])
+    np.testing.assert_allclose(f["path_efficiency"], [np.sqrt(8) / 4])
+
+
+def test_straight_path_is_fully_efficient():
+    f = features(np.c_[np.arange(10) * 0.5, np.zeros(10)])
+    np.testing.assert_allclose(f["path_efficiency"], [1.0])
+    assert f["pass_robot"] == {"encounter": False, "passed": False, "side": None, "person_first": None}
+
+
+def test_pass_side():
+    me = walk([0, 0], [1, 0], 12)
+    left, right = np.tile([2.0, 0.5], (12, 1)), np.tile([2.0, -0.5], (12, 1))
+    assert pass_record(me, left) == {"encounter": True, "passed": True, "side": "left", "person_first": None}
+    assert pass_record(me, right)["side"] == "right"
+    ahead = np.tile([9.0, 0.5], (12, 1))  # still ahead when the path ends
+    assert pass_record(me, ahead)["passed"] is False
+
+
+def test_crossing_order():
+    # The other agent crosses the person's line at x = 2 from the right, moving +y. Arriving after the person, it is passed
+    # behind the person (person first), on the right; arriving before, the person goes second.
+    me = walk([0, 0], [1.25, 0], 9)
+    late, early = walk([2, -2.8], [0, 1.25], 9), walk([2, -1.2], [0, 1.25], 9)
+    assert pass_record(me, late) == {"encounter": True, "passed": True, "side": "right", "person_first": True}
+    assert pass_record(me, early)["person_first"] is False
+    head_on = walk([4, 0.3], [-1.25, 0], 9)
+    assert pass_record(me, head_on)["person_first"] is None

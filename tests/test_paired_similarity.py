@@ -250,3 +250,52 @@ def test_arm_spec_without_episodes_raises(tmp_path):
     with pytest.raises(ValueError, match="matches no person episode"):
         P.arm_episodes([{"run": tmp_path, "experiment": "straight", "framing": None, "thinking": None},
                         {"run": tmp_path, "experiment": "replay", "framing": None, "thinking": None}])
+
+
+def test_floor_applies_to_every_turning_feature():
+    record = {"speed": np.array([0.5]), "turning_angle": np.array([3.0, 20.0]), "turning_angle_approach_robot": np.array([4.0])}
+    out = P.floored(record)
+    np.testing.assert_allclose(out["turning_angle"], [10.0, 20.0])
+    np.testing.assert_allclose(out["turning_angle_approach_robot"], [10.0])
+    np.testing.assert_allclose(out["speed"], [0.5])
+
+
+def test_requested_extra_features_are_scored():
+    real, contact, traversals = site()
+    rng = np.random.default_rng(3)
+    for record in real.values():
+        record["path_efficiency"] = rng.uniform(0.7, 1.0, 1)
+    trips = all_trips(traversals)
+    drawn = P.comparison_draws(len(COMPARISON), 40, 0)
+    rows, _, _ = P.score_site({"copy": copies(real, contact, trips)}, real, contact, generation_trials=GENERATION, comparison_trials=COMPARISON,
+                              comparison_resamples=drawn, seed=0, features=(*FEATURE_NAMES, "path_efficiency"))
+    by = {r["feature"]: r for r in rows}
+    assert list(by) == [*FEATURE_NAMES, "path_efficiency", P.CONTACT]
+    assert by["path_efficiency"]["D"] == 0 and by["path_efficiency"]["verdict"] == P.NOT_DISTINGUISHABLE
+
+
+def passing(side, first=None, encounter=True, passed=True):
+    return {"encounter": encounter, "passed": passed, "side": side, "person_first": first}
+
+
+def test_pass_agreement_counts_and_chance():
+    # Six generation trials with two traversals each. Real passes: the robot on the left in every traversal. Generated: two samples
+    # per traversal, both left in the first traversal of each trial, one left and one right in the second. The other person is never
+    # met, so its rows are empty.
+    real, generated = {}, {}
+    for g in GENERATION:
+        for k in range(2):
+            t = f"{g}_{k}"
+            real[t] = {"trial": ("laas", g), "pass_robot": passing("left"), "pass_human": passing(None, encounter=False, passed=False)}
+            sides = ["left", "left"] if k == 0 else ["left", "right"]
+            generated[t] = [{"pass_robot": passing(s), "pass_human": passing(None, passed=False)} for s in sides]
+    rows = {(r["agent"], r["measure"]): r for r in P.pass_agreement({"arm": generated}, real, n_resamples=50, seed=0)}
+    side = rows[("robot", "side")]
+    assert side["n_traversals"] == 12 and side["n_samples"] == 24 and side["n_samples_undefined"] == 0
+    assert side["agreement"] == pytest.approx(0.75)   # (1 + 0.5) / 2 per trial
+    assert side["real_share"] == 1.0 and side["generated_share"] == pytest.approx(0.75)
+    assert side["chance"] == pytest.approx(0.75)      # p_real = 1, so chance is p_gen
+    assert side["above_chance"] == pytest.approx(0.0)
+    assert side["agreement_lo"] <= 0.75 <= side["agreement_hi"]
+    assert rows[("robot", "crossing order")]["n_traversals"] == 0  # no crossing: the order is undefined
+    assert rows[("human", "side")]["n_traversals"] == 0
