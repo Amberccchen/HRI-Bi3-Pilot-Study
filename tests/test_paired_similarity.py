@@ -47,7 +47,7 @@ def all_trips(traversals, trials=GENERATION):
 def score(generated, real, contact, n_resamples=60, seed=0):
     drawn = P.comparison_draws(len(COMPARISON), n_resamples, seed)
     rows, resamples, plan = P.score_site(generated, real, contact, generation_trials=GENERATION, comparison_trials=COMPARISON,
-                                         comparison_resamples=drawn, seed=seed)
+                                         comparison_resamples=drawn, seed=seed, features=FEATURE_NAMES)
     return {(r["arm"], r["feature"]): r for r in rows}, resamples, plan
 
 
@@ -125,7 +125,7 @@ def test_brute_force_one_resample():
     n_resamples, seed = 40, 2
     drawn = P.comparison_draws(len(COMPARISON), n_resamples, seed)
     _, resamples, plan = P.score_site({"arm": generated}, real, contact, generation_trials=GENERATION, comparison_trials=COMPARISON,
-                                      comparison_resamples=drawn, seed=seed)
+                                      comparison_resamples=drawn, seed=seed, features=FEATURE_NAMES)
     sizes = [len([t for t in real if real[t]["trial"][1] == g]) for g in GENERATION]
     _, trial_draws, uniforms = P.generation_draws(sizes, n_resamples, P.trial_set_seed(seed, GENERATION))
     np.testing.assert_array_equal(trial_draws, plan["generation"][0]["draws"])
@@ -250,3 +250,77 @@ def test_arm_spec_without_episodes_raises(tmp_path):
     with pytest.raises(ValueError, match="matches no person episode"):
         P.arm_episodes([{"run": tmp_path, "experiment": "straight", "framing": None, "thinking": None},
                         {"run": tmp_path, "experiment": "replay", "framing": None, "thinking": None}])
+
+
+def test_floor_applies_to_every_turning_feature():
+    record = {"speed": np.array([0.5]), "turning_angle": np.array([3.0, 20.0]), "turning_angle_approach_robot": np.array([4.0])}
+    out = P.floored(record)
+    np.testing.assert_allclose(out["turning_angle"], [10.0, 20.0])
+    np.testing.assert_allclose(out["turning_angle_approach_robot"], [10.0])
+    np.testing.assert_allclose(out["speed"], [0.5])
+
+
+def test_requested_extra_features_are_scored():
+    real, contact, traversals = site()
+    rng = np.random.default_rng(3)
+    for record in real.values():
+        record["path_efficiency"] = rng.uniform(0.7, 1.0, 1)
+    trips = all_trips(traversals)
+    drawn = P.comparison_draws(len(COMPARISON), 40, 0)
+    rows, _, _ = P.score_site({"copy": copies(real, contact, trips)}, real, contact, generation_trials=GENERATION, comparison_trials=COMPARISON,
+                              comparison_resamples=drawn, seed=0, features=(*FEATURE_NAMES, "path_efficiency"))
+    by = {r["feature"]: r for r in rows}
+    assert list(by) == [*FEATURE_NAMES, "path_efficiency", P.CONTACT]
+    assert by["path_efficiency"]["D"] == 0 and by["path_efficiency"]["verdict"] == P.NOT_DISTINGUISHABLE
+
+
+def passing(side, first=None, encounter=True, passed=True):
+    return {"encounter": encounter, "passed": passed, "side": side, "person_first": first}
+
+
+def test_pass_agreement_counts_and_chance():
+    # Six generation trials with two traversals each. Real passes: the robot on the left in every traversal. Generated: two samples
+    # per traversal, both left in the first traversal of each trial, one left and one right in the second. The other person is never
+    # met, so its rows are empty.
+    real, generated = {}, {}
+    for g in GENERATION:
+        for k in range(2):
+            t = f"{g}_{k}"
+            real[t] = {"trial": ("laas", g), "pass_robot": passing("left"), "pass_human": passing(None, encounter=False, passed=False)}
+            sides = ["left", "left"] if k == 0 else ["left", "right"]
+            generated[t] = [{"pass_robot": passing(s), "pass_human": passing(None, passed=False)} for s in sides]
+    rows = {(r["agent"], r["measure"]): r for r in P.pass_agreement({"arm": generated}, real, n_resamples=50, seed=0)}
+    side = rows[("robot", "side")]
+    assert side["n_traversals"] == 12 and side["n_samples"] == 24 and side["n_samples_undefined"] == 0
+    assert side["agreement"] == pytest.approx(0.75)   # (1 + 0.5) / 2 per trial
+    assert side["real_share"] == 1.0 and side["generated_share"] == pytest.approx(0.75)
+    assert side["chance"] == pytest.approx(0.75)      # p_real = 1, so chance is p_gen
+    assert side["above_chance"] == pytest.approx(0.0)
+    assert side["agreement_lo"] <= 0.75 <= side["agreement_hi"]
+    assert rows[("robot", "crossing order")]["n_traversals"] == 0  # no crossing: the order is undefined
+    assert rows[("human", "side")]["n_traversals"] == 0
+
+
+def test_pass_agreement_chance_with_mixed_real_sides_and_sample_counts():
+    # Two traversals per trial: the real person passed left in the first and right in the second. Generated: one sample, left, in the
+    # first; three samples, left, right, right, in the second. Per trial: agreement (1 + 2/3) / 2, p_real 1/2, p_gen (1 + 1/3) / 2.
+    real, generated = {}, {}
+    for g in GENERATION:
+        for k, (real_side, sides) in enumerate([("left", ["left"]), ("right", ["left", "right", "right"])]):
+            t = f"{g}_{k}"
+            real[t] = {"trial": ("laas", g), "pass_robot": passing(real_side), "pass_human": passing(None, encounter=False, passed=False)}
+            generated[t] = [{"pass_robot": passing(s), "pass_human": passing(None, passed=False)} for s in sides]
+    side = next(r for r in P.pass_agreement({"arm": generated}, real, n_resamples=20, seed=0) if (r["agent"], r["measure"]) == ("robot", "side"))
+    p_gen = (1 + 1 / 3) / 2
+    assert side["agreement"] == pytest.approx((1 + 2 / 3) / 2)
+    assert side["chance"] == pytest.approx(0.5 * p_gen + 0.5 * (1 - p_gen))
+    assert side["n_samples"] == 4 * len(GENERATION)
+
+
+def test_pass_agreement_has_no_interval_below_the_minimum_trials():
+    trials = GENERATION[:P.MIN_GENERATION_TRIALS - 1]
+    real = {g: {"trial": ("laas", g), "pass_robot": passing("left"), "pass_human": passing("left")} for g in trials}
+    generated = {g: [{"pass_robot": passing("left"), "pass_human": passing("right")}] for g in trials}
+    for r in P.pass_agreement({"arm": generated}, real, n_resamples=20, seed=0):
+        if r["measure"] == "side":
+            assert r["n_traversals"] == len(trials) and np.isnan(r["agreement_lo"]) and np.isnan(r["agreement_hi"])
