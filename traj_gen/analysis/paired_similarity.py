@@ -40,8 +40,8 @@ and the breakdown (BREAKDOWN_FEATURE_NAMES: the same per agent, speed, the 3 s a
 pass_agreement.csv: how often the generated person passed the robot and the other person on the same side, and at a crossing in the
 same order, as the real person of the traversal (pass_agreement).
 
-The figure shows the features of the main comparison (MAIN_FEATURES), whose rows are W1 differences against the comparison set. The
-contact row and the breakdown rows are in the table only.
+The figure shows MAIN_FEATURES (FEATURE_NAMES and the scored INTERACTION_FEATURE_NAMES), whose rows are differences of W1 to the
+comparison set. The contact row and the breakdown rows are in the table only.
 
 Writes into --out: paired_similarity.csv (one row per variant, arm, site and feature or contact), resamples.csv (every resample's W_gen,
 W_real, D and W_direct, for the arms with intervals), plan.json (per site the comparison trials and their draws, and per set of covered
@@ -234,8 +234,8 @@ def score_site(generated: dict[str, dict[str, list[dict]]], real: dict[str, dict
             comparison trials, whatever the arms. Every traversal must be in a generation trial, and an arm may cover only some of them.
         comparison_resamples: (B, n comparison trials) indices of the comparison trials drawn in each resample (comparison_draws).
         seed: seed of the generation draws (trial_set_seed).
-        features: the trajectory_features names to score: FEATURE_NAMES, the default that every earlier caller gets, or with
-            INTERACTION_FEATURE_NAMES and BREAKDOWN_FEATURE_NAMES (records with the interaction features, move_features with the site).
+        features: the trajectory_features names to score: FEATURE_NAMES (the default), or those with INTERACTION_FEATURE_NAMES and
+            BREAKDOWN_FEATURE_NAMES, which need records with the interaction features (move_features with the site).
 
     Returns:
         (rows, resamples, plan). rows has one row per arm and feature (features, then CONTACT) with "arm", "feature", the counts and

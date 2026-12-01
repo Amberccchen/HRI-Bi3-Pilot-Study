@@ -16,8 +16,8 @@ ENCOUNTER_DISTANCE_M between centres, and a larger robot is approached from furt
 (INTERACTION_FEATURE_NAMES) treat the robot and the other person alike: the share of steps on the approach to either, and
 the turning angles classed by whether the previous step was on such an approach, so that the class rests on the
 prediction before the person's response and not on the response itself. The breakdown features (BREAKDOWN_FEATURE_NAMES)
-split these by agent, add speed and the ENCOUNTER_HORIZON_S after an approach ends, and path efficiency (OpenTraj,
-Amirian et al., ACCV 2020), the straight-line distance over the path length. Each record also describes the pass of
+split these by agent and add speed by the same class, a second class for the ENCOUNTER_HORIZON_S after an approach ends,
+and path efficiency (OpenTraj, Amirian et al., ACCV 2020), the straight-line distance over the path length. Each record also describes the pass of
 each agent (pass_record): the side it was passed on and, at a crossing, who went first (Olivier et al., Gait Posture
 2013).
 
@@ -51,7 +51,7 @@ ENCOUNTER_HORIZON_S = 3.0
 CROSSING_MIN_SPEED_M_S = 0.2
 CROSSING_ANGLES_DEG = (45.0, 135.0)
 OTHER_AGENTS = ("robot", "human")  # key suffixes: the robot and the other person
-INTERACTION_FEATURE_NAMES = ("approach_share", "turning_angle_approach")  # the robot and the other person alike
+INTERACTION_FEATURE_NAMES = ("approach_share", "turning_angle_approach")  # each pooled over the robot and the other person
 BREAKDOWN_FEATURE_NAMES = ("path_efficiency",
                            *(f"approach_share_{a}" for a in OTHER_AGENTS),
                            *(f"{q}_{phase}_{a}" for a in OTHER_AGENTS for phase in ("approach", "after") for q in ("speed", "turning_angle")))
