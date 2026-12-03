@@ -10,14 +10,14 @@ import pytest
 from preprocessing.bi3_derived import SCORED_STEP
 from tests.fake_trips import SITE, robot_trip
 from tests.test_skills import walk_trip
-from traj_gen.agents import ARRIVAL_RADIUS_M, STRAIGHT_LINE_SPEED_M_S, pair_distances
+from traj_gen.agents import ARRIVAL_RADIUS_M, VELOCITY_OBSTACLE_SPEED_M_S, pair_distances
 from traj_gen.harness.episodes import ClosedLoopBaselineEpisode
 from traj_gen.harness.experiments import BASELINES
 from traj_gen.harness.presets import PRESETS
 from traj_gen.observation.scene import DT
 
 EXP = BASELINES["velocity_obstacle"]
-SPEED = STRAIGHT_LINE_SPEED_M_S["human"]
+SPEED = VELOCITY_OBSTACLE_SPEED_M_S
 
 
 def crossing_person(t):
