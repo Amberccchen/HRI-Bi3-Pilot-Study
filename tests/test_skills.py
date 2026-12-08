@@ -245,7 +245,7 @@ def test_a_switch_into_walk_or_wait_changes_the_velocity_at_most_by_the_bound():
 
 # Walk with avoidance: the velocity obstacle with no side
 
-FAR = [series((-1.8, 1.8), (0.0, 0.0)), series((-1.8, -1.8), (0.0, 0.0))]  # a robot and a person standing in the two left corners, off the walker's line
+FAR = [series((-1.8, 1.8), (0.0, 0.0)), series((-1.8, -1.8), (0.0, 0.0))]  # a robot and a person in the two left corners, off the walker's line
 
 
 def walk_run(others, kinds, speed=1.0, goal=GOAL, start=WALKER, steps=50, site=LAAS_SITE, v0=None):

@@ -13,12 +13,12 @@
 - continue: keep the current skill with its agent, side and speed.
 
 The pass picks, at every 0.1 s sub-step, the velocity closest to the preferred velocity (straight to the goal at the chosen speed, slowing
-to stop at it) among candidates sampled from the admissible set around the walker's current velocity (a change of at most
-VO_MAX_ACCEL_M_S2 * SUB_DT) that keep every other agent's velocity obstacle clear for VO_HORIZON_S, and, for the named agent, that keep it
-on the chosen side, among those that do not retreat from the goal. Inside a 0.4 s decision the other agents are read from the trip's 10 Hz input series at every sub-step (position,
-and velocity as the observation defines it), never from their future in the text. The walker's 10 Hz velocity carries over from one
-decision to the next, and it is the walker's velocity at the end of the last sub-step. Every skill changes that velocity by at most
-VO_MAX_ACCEL_M_S2 * SUB_DT per sub-step, so a switch between skills turns and changes speed smoothly.
+to stop at it) among candidates sampled from the admissible set around the walker's current velocity (a change of at most VO_MAX_ACCEL_M_S2
+* SUB_DT) that keep every other agent's velocity obstacle clear for VO_HORIZON_S, and, for the named agent, that keep it on the chosen side,
+among those that do not retreat from the goal. Inside a 0.4 s decision the other agents are read from the trip's 10 Hz input series at every
+sub-step (position, and velocity as the observation defines it), never from their future in the text. The walker's 10 Hz velocity carries
+over from one decision to the next, and it is the walker's velocity at the end of the last sub-step. Every skill changes that velocity by at
+most VO_MAX_ACCEL_M_S2 * SUB_DT per sub-step, so a switch between skills turns and changes speed smoothly.
 
 Sides. "left" / "right" keep the agent on the walker's left or right, judged along d, the walker's direction to its goal. "in front" /
 "behind" cross ahead of or behind a moving agent's direction of travel. They are offered when the agent moves at CROSSING_MIN_SPEED_M_S
@@ -266,21 +266,22 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
     at the goal), and the walker passes in front of the agent when q . v_agent > 0. A closing candidate (w . p < 0) is excluded when it puts
     the agent on the wrong side. A candidate that does not close on the passed agent is never excluded by the side rule, for all four
     sides: its q is p, the agent's side now, so while the agent was on the wrong side along d every non-closing velocity would be excluded,
-    including the collision-free ones, and a slow walker crept into contact. No candidate is excluded while the walker is past the agent along d ((agent - xy) . d <= 0, which
-    includes an agent coming from behind until it draws level). The side fallback's grid targets keep the closest-approach judgment
-    (vo_assess) without this exception. "left" / "right" keep sign at +1 / -1.
-    "in front" / "behind" use the in front / behind rule while the agent moves at CROSSING_MIN_SPEED_M_S or more, and store the left /
-    right sign of the chosen velocity when it closes. Below that speed they keep the stored sign (no constraint while it is 0). Selection: vo_select over the candidates that keep the walls and the side. When none keeps the side, the
-    walker steers toward the side: vo_select over the unbounded velocities (grid_velocities) that keep the side and the room gives a target,
-    and vo_select over the wall-keeping candidates with that target in place of the preferred velocity is taken (an adjustment of the side
-    rule to the bound). With no such target the side is dropped, and with no wall-keeping candidate the one that overshoots the walls least
-    is taken. No retreat: every selection above (the candidates and the grid targets) is limited to velocities whose component along d is
-    at least -RETREAT_TOLERANCE_M_S. When no such candidate keeps the walls, the walker slows toward a stop (bounded_toward(v, 0)), so a
-    walker blocked ahead brakes and stands rather than backing away. Returns the (n, 2) walker positions, its velocity and the side sign after the last sub-step, the (n,) centre distances to the
-    passed agent (with passed None, to the nearer agent) at samples j + 1 .. j + n, and the number of avoiding sub-steps: those whose selected velocity differs by more than 1e-9
-    from the plain walk's from the same state (bounded_toward(v, the preferred velocity), as walk_substeps takes it) while the plain walk's
-    velocity is not clear of every inflated radius for VO_HORIZON_S, so the other agents caused the change (not the walls or a speed above
-    the cap)."""
+    including the collision-free ones, and a slow walker crept into contact. No candidate is excluded while the walker is past the agent
+    along d ((agent - xy) . d <= 0, which includes an agent coming from behind until it draws level). The side fallback's grid targets keep
+    the closest-approach judgment (vo_assess) without this exception. "left" / "right" keep sign at +1 / -1. "in front" / "behind" use the
+    in front / behind rule while the agent moves at CROSSING_MIN_SPEED_M_S or more, and store the left / right sign of the chosen velocity
+    when it closes. Below that speed they keep the stored sign (no constraint while it is 0). Selection: vo_select over the candidates that
+    keep the walls and the side. When none keeps the side, the walker steers toward the side: vo_select over the unbounded velocities
+    (grid_velocities) that keep the side and the room gives a target, and vo_select over the wall-keeping candidates with that target in
+    place of the preferred velocity is taken (an adjustment of the side rule to the bound). With no such target the side is dropped, and
+    with no wall-keeping candidate the one that overshoots the walls least is taken. No retreat: every selection above (the candidates and
+    the grid targets) is limited to velocities whose component along d is at least -RETREAT_TOLERANCE_M_S. When no such candidate keeps the
+    walls, the walker slows toward a stop (bounded_toward(v, 0)), so a walker blocked ahead brakes and stands rather than backing away.
+    Returns the (n, 2) walker positions, its velocity and the side sign after the last sub-step, the (n,) centre distances to the passed
+    agent (with passed None, to the nearer agent) at samples j + 1 .. j + n, and the number of avoiding sub-steps: those whose selected
+    velocity differs by more than 1e-9 from the plain walk's from the same state (bounded_toward(v, the preferred velocity), as
+    walk_substeps takes it) while the plain walk's velocity is not clear of every inflated radius for VO_HORIZON_S, so the other agents
+    caused the change (not the walls or a speed above the cap)."""
     limit = half_side - PERSON_BODY_RADIUS_M
     cap = min(cap_multiplier * speed, SPEED_CAP_M_S["human"])
     if side in ("left", "right"):
@@ -362,8 +363,9 @@ def walk_decision(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float,
                   site: dict) -> tuple[np.ndarray, np.ndarray, int]:
     """One 0.4 s decision of the walk skill from sample j of the other agents' 10 Hz series (other_inputs): vo_pass_substeps with no side,
     each agent inflated to its contact distance plus WALK_MARGIN_M, the speed capped at the chosen speed (cap_multiplier 1), inside the room
-    of the person's half side, never retreating from the goal (RETREAT_TOLERANCE_M_S). Returns the (SCORED_STEP, 2) positions, the velocity after the last sub-step and walk_avoiding_substeps. Used by
-    SkillPlanner's walk and by the velocity_obstacle baseline (outputs.baselines.VelocityObstacleWalkPlanner)."""
+    of the person's half side, never retreating from the goal (RETREAT_TOLERANCE_M_S). Returns the (SCORED_STEP, 2) positions, the velocity
+    after the last sub-step and walk_avoiding_substeps. Used by SkillPlanner's walk and by the velocity_obstacle baseline
+    (outputs.baselines.VelocityObstacleWalkPlanner)."""
     radii = [contact + WALK_MARGIN_M for contact in contacts]
     substeps, v, _, _, avoiding = vo_pass_substeps(xy, v, goal, speed, series, radii, contacts, None, j, None, 0, room_half_side(site, "human"),
                                                    SCORED_STEP, cap_multiplier=1.0)
