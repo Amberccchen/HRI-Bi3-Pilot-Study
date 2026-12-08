@@ -1,6 +1,6 @@
 """Harnesses: everything that sets the model's prompts and loop, except the model, backend, effort, thinking, samples, concurrency and trips.
 
-A harness is nine settings:
+A harness is ten settings:
   episode     single_shot (one query at the trip start), rolling (re-plan every execute_s, each time in a fresh chat) or rolling_conv
               (the same in one growing conversation, harness.episodes.ConversationEpisode)
   output      the output mode: positions (one point per step in the world frame, outputs.positions.PositionPlanner), steer (a turn and a
@@ -21,18 +21,25 @@ A harness is nine settings:
   speed_limit whether a planned person's system prompt states the top walking speed as a number: False (the default) says only that the
               person cannot walk faster than their top speed, True gives the number. The speed cap enforced in the code is the same either
               way, and the robot's prompts always give its top speed. True goes only with a person framing
+  side_words  the words of the pass sides in the skills option list (outputs.skills.SkillPlanner): pairs (the default: "in front" /
+              "behind" for an agent crossing the walker's path, "left" / "right" for the others) or left_right ("left" / "right" for every
+              agent, with the crossing order each side gives while the agent crosses). left_right goes only with output=skills
 
 Pairing rules: the scored-distance framings (observation.prompting.SCORED_DISTANCE_FRAMINGS) go only with steer, steer_vel and skills, and those only with them.
 The vel1 and velseq outputs have no person templates, so they go only with a robot framing, and skills only with a person framing. Skills run only in
-rolling_conv episodes at 0.4 s without plan check. The px units need a map. speed_limit=True goes only with a person framing.
+rolling_conv episodes at 0.4 s without plan check. The px units need a map. speed_limit=True goes only with a person framing, and
+side_words=left_right only with skills.
 
 The experiment id (the run folder level above the framing) is derived from the settings (Harness.id), in this order:
   ss / rh (single_shot / rolling and rolling_conv), output, units, images, conv (rolling_conv), true_future / constvel_future, then check
-  (2 rounds) or check<N> (another count), then speed_limit (the default False adds nothing), then replan<execute_s>s when execute_s is
-not the output's default (for example rh_positions_px_bev_conv, rh_steer_px_bev_conv_true_future_replan1.2s, rh_skills_px_bev_conv_speed_limit).
+  (2 rounds) or check<N> (another count), then speed_limit (the default False adds nothing), then left_right (side_words, the default
+pairs adds nothing), then replan<execute_s>s when execute_s is not the output's default (for example rh_positions_px_bev_conv,
+rh_steer_px_bev_conv_true_future_replan1.2s, rh_skills_px_bev_conv_speed_limit, rh_skills_px_bev_conv_left_right).
 Framing is not in the id: it is the next folder level, <run>/<id>/<framing>/. Each harness writes its settings to
 <run>/<id>/<framing>/harness.json (HARNESS_FILE) when it first runs there, and analysis rebuilds the experiments from these files
-(run_experiments). Files written before speed_limit existed are read through stored_harness, which keeps their folder names.
+(run_experiments). Files written before speed_limit existed are read through stored_harness, which keeps their folder names. side_words
+is stored only when it is not the default pairs, so the files of the default harnesses are the same as before side_words existed, and a
+file without it loads as pairs.
 
 PRESETS are named harnesses for either planned agent: each gives the framing per planned-agent kind. The run command takes preset names,
 picks the framing of the planned agent (a person, or the robot with --robot) and applies --overrides to each of them.
@@ -48,7 +55,7 @@ from traj_gen.observation.prompting import FRAMINGS, SCORED_DISTANCE_FRAMINGS
 from traj_gen.observation.scene import DT
 from traj_gen.outputs.planner import UNITS
 from traj_gen.outputs.positions import PositionPlanner
-from traj_gen.outputs.skills import SkillPlanner
+from traj_gen.outputs.skills import SIDE_WORDS, SkillPlanner
 from traj_gen.outputs.steer import SteerPlanner, SteerVelocityPlanner
 from traj_gen.outputs.velocity import StepVelocityPlanner, VelocityPlanner
 
@@ -77,10 +84,12 @@ class Harness:
     check: int = 0
     execute_s: float | None = None  # None: the output's default for a rolling episode
     speed_limit: bool = False
+    side_words: str = SIDE_WORDS[0]
 
     def __post_init__(self):
         for name, value, allowed in (("episode", self.episode, EPISODES), ("output", self.output, OUTPUTS), ("units", self.units, UNITS), ("images", self.images, IMAGES),
-                                     ("framing", self.framing, FRAMINGS), ("prediction", self.prediction, PREDICTIONS)):
+                                     ("framing", self.framing, FRAMINGS), ("prediction", self.prediction, PREDICTIONS),
+                                     ("side_words", self.side_words, SIDE_WORDS)):
             if value not in allowed:
                 raise ValueError(f"{name}={value!r} is not one of {', '.join(allowed)}")
         if (self.framing in SCORED_DISTANCE_FRAMINGS) != OUTPUTS[self.output].scored_distance_framings:
@@ -96,6 +105,9 @@ class Harness:
         if self.speed_limit and self.kind != "human":
             raise ValueError(f"speed_limit=True is only for a planned person: the robot's prompts always state its top speed, so leave speed_limit "
                              f"out with the framing {self.framing!r}")
+        if self.side_words != SIDE_WORDS[0] and self.output != "skills":
+            raise ValueError(f"side_words={self.side_words!r} words the pass sides of the skills option list, so it goes only with output=skills, "
+                             f"got output={self.output!r}")
         if self.units == "px" and "bev" not in IMAGES[self.images]:
             raise ValueError(f"units px are pixels of the map, so they need a map: images={self.images!r} has none")
         if isinstance(self.check, bool) or not isinstance(self.check, int) or self.check < 0:
@@ -136,6 +148,8 @@ class Harness:
             parts.append("check" if self.check == 2 else f"check{self.check}")
         if speed_part:
             parts.append(speed_part)
+        if self.side_words != SIDE_WORDS[0]:
+            parts.append(self.side_words)
         if self.execute_s is not None and self.execute_s != DEFAULT_EXECUTE_S[self.output]:
             parts.append(f"replan{self.execute_s:g}s")
         return "_".join(parts)
@@ -148,11 +162,15 @@ class Harness:
         """The Experiment, with speed_part as the id part of the speed setting (stored_harness passes the old part of an old file)."""
         return Experiment(self._id(self.prediction, speed_part), OUTPUTS[self.output], self.units, IMAGES[self.images], EPISODES[self.episode],
                           self.execute_s, base=self._id("none", speed_part) if self.prediction == "constvel_future" else None,
-                          true_future=self.prediction == "true_future", check_rounds=self.check, speed_limit=self.speed_limit)
+                          true_future=self.prediction == "true_future", check_rounds=self.check, speed_limit=self.speed_limit,
+                          side_words=self.side_words)
 
     def settings(self) -> dict:
-        """The settings as stored in harness.json (all of them, speed_limit included)."""
-        return asdict(self)
+        """The settings as stored in harness.json: all of them, speed_limit included, and side_words only when it is not the default."""
+        settings = asdict(self)
+        if self.side_words == SIDE_WORDS[0]:
+            del settings["side_words"]
+        return settings
 
 
 @dataclass(frozen=True)

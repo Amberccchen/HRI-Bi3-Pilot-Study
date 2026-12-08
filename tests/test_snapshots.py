@@ -24,16 +24,18 @@ FOLLOWUP_STEPS = 2  # the follow-up turn is rendered this many steps after the t
 # A fixed reply per output mode, in metres: positions, or [turn in degrees, distance] steps. Written in pixels, it is rounded to whole pixels.
 REPLY_M = {"positions": [[-0.08, 0.1], [0.02, 0.0], [0.12, -0.15]], "steer": [[0.0, 0.1], [-15.0, 0.11], [30.0, 0.05]]}
 SKILL_SPEED_M_S = 1.0  # the skills mode's fixed reply crosses behind the robot at this speed, written in the units
+SKILL_SIDE = {"pairs": "behind", "left_right": "right"}  # its side by the side words: the robot crosses left to right, so "right" crosses behind it
 # Snapshots of harnesses without a preset: name -> (preset, overrides), for a planned person.
 OVERRIDE_CASES = {"harness_v2_skills": ("harness_v2", {"output": "skills"}),
-                  "harness_v2_skills_true_future": ("harness_v2", {"output": "skills", "prediction": "true_future"})}
+                  "harness_v2_skills_true_future": ("harness_v2", {"output": "skills", "prediction": "true_future"}),
+                  "harness_v2_skills_left_right": ("harness_v2", {"output": "skills", "side_words": "left_right"})}
 
 
-def reply(output: str, units: str) -> np.ndarray | str:
-    """The fixed reply of an output mode, in the units: an array, or the reply text for skills."""
+def reply(output: str, units: str, side_words: str) -> np.ndarray | str:
+    """The fixed reply of an output mode, in the units: an array, or the reply text for skills (its side by the side words)."""
     u = UNITS[units]
     if output == "skills":
-        return f'{{"skill": "pass", "agent": "robot", "side": "behind", "speed": {u.len_text(SKILL_SPEED_M_S)}}}'
+        return f'{{"skill": "pass", "agent": "robot", "side": "{SKILL_SIDE[side_words]}", "speed": {u.len_text(SKILL_SPEED_M_S)}}}'
     value = np.array(REPLY_M[output])
     if units == "m":
         return value
@@ -57,7 +59,7 @@ def render(case: str) -> dict:
     scene = Scene(trip, SITE, start, track[: start + 1], track_motion(track[: start + 1]))
     later = Scene(trip, SITE, start + FOLLOWUP_STEPS, track[: start + FOLLOWUP_STEPS + 1], track_motion(track[: start + FOLLOWUP_STEPS + 1]))
     system, first = builder.system(scene), builder.first(scene).text
-    value = reply(harness.output, harness.units)
+    value = reply(harness.output, harness.units, harness.side_words)
     if isinstance(value, str):
         value = planner.parse(value, builder.max_steps)
     positions = np.round(planner.positions(value, scene)[0], 6).tolist()

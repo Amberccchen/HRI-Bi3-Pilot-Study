@@ -21,9 +21,13 @@ over from one decision to the next, and it is the walker's velocity at the end o
 most VO_MAX_ACCEL_M_S2 * SUB_DT per sub-step, so a switch between skills turns and changes speed smoothly.
 
 Sides. "left" / "right" keep the agent on the walker's left or right, judged along d, the walker's direction to its goal. "in front" /
-"behind" cross ahead of or behind a moving agent's direction of travel. They are offered when the agent moves at CROSSING_MIN_SPEED_M_S
-or more and its direction is within CROSSING_ANGLES_DEG of d, and the others get "left" / "right". A side is offered only when the walls
-leave room to pass there (side_is_free).
+"behind" cross ahead of or behind a moving agent's direction of travel. With the side words pairs (the default), they are offered when the
+agent crosses the walker's path (crossing: it moves at CROSSING_MIN_SPEED_M_S or more and its direction is within CROSSING_ANGLES_DEG of d),
+and the others get "left" / "right". With left_right every agent gets "left" / "right", and while it crosses each side's text adds the
+crossing order that side gives: with v the agent's velocity, an agent with cross(d, v) > 0 moves toward the walker's left, so keeping it on
+the left means crossing behind it and keeping it on the right means crossing in front of it, and the reverse for cross(d, v) < 0. During a
+pass, the texts of the passed agent stay as they were at the turn the pass started. A side is offered only when the walls leave room to pass
+there (side_is_free).
 """
 
 import json
@@ -75,6 +79,7 @@ VO_LATTICE_STEPS = 8  # candidates: a square lattice of spacing VO_MAX_ACCEL_M_S
                       # points; the paper samples 250 velocities evenly over the admissible set)
 SIDE_ROOM_M = PERSON_BODY_RADIUS_M  # a side is free when the wall is at least the contact distance plus this beyond the agent's centre
 SIDES = {"crossing": ("in front", "behind"), "beside": ("left", "right")}
+SIDE_WORDS = ("pairs", "left_right")  # the side words of the option list (SkillPlanner.closing_text), the default first
 REPLY_AGENTS = {"robot": "robot", "human": "person"}  # an other agent's kind -> its name in the reply's agent field
 
 
@@ -386,7 +391,8 @@ def wait_substeps(xy: np.ndarray, v: np.ndarray, n: int) -> tuple[np.ndarray, np
 class SkillPlanner(QueryPlanner):
     """The skills mode for a planned person: a reply is one skill choice (parse), executed for one 0.4 s step at 10 Hz (positions). The
     planner is made per episode and holds the skill under way, the walker's 10 Hz velocity and heading, the options of the current
-    turn (closing_text), the record of the last decision (plan_record) and the passes so far (manifest_fields). Speeds of a reply are in
+    turn (closing_text), the record of the last decision (plan_record) and the passes so far (manifest_fields). The side words
+    (exp.side_words, SIDE_WORDS) set how the option list words the pass sides (closing_text). Speeds of a reply are in
     the units, and a speed above the person speed cap is cut to it. A pass is executed by a velocity obstacle (vo_pass_substeps) against both
     other agents, each inflated by its VO_MARGIN_M beyond the pair's contact distance as scored (agents.pair_distances, the sum of the two
     body radii). delta_m of a pass is that contact distance and margin_m the margin of the passed agent. A walk is the same velocity obstacle
@@ -409,6 +415,10 @@ class SkillPlanner(QueryPlanner):
         self.velocity = None   # the walker's velocity (m/s) at the end of the last sub-step, None before the first decision
         self.heading = None    # its last heading while moving (radians in the room frame)
         self.offered = None    # the options of the current turn: {"continue": bool, "agents": {reply agent: [sides]}}
+        # Filled with the side words left_right only (closing_text, positions):
+        self.side_orders = None  # the crossing order each side's text shows this turn: {reply agent: {"left": order, "right": order}}, order None for none
+        self.held = None         # (reply agent, its side_orders) while a pass with that agent goes on, which closing_text shows in place of fresh ones
+        self.side_record = None  # the record fields of the current turn's sides (closing_text)
         self.record, self.passes, self.decisions, self.switches = None, [], 0, 0
 
     def max_steps(self, remaining: int) -> int:
@@ -423,7 +433,12 @@ class SkillPlanner(QueryPlanner):
 
     def closing_text(self, scene: Scene) -> str:
         """The option list of this turn, which parse checks replies against: continue (once a skill is under way), walk, wait, and per
-        other agent its wording pair minus the sides the walls block."""
+        other agent its sides minus those the walls block. The sides: with the side words pairs, "in front" / "behind" for an agent that
+        crosses the walker's path (crossing) and "left" / "right" for the others. With left_right, "left" / "right" for every agent, each
+        with the crossing order it gives while the agent crosses (the module docstring), the orders of the agent being passed held from the
+        turn the pass started (positions). left_right also sets side_record: old_sides (per agent the sides pairs would offer, for the
+        agents it offers any), side_orders (per offered agent the order each offered side shows, None for none) and held (the agent whose
+        orders were held, or None)."""
         u, d = self.units, unit(scene.goal_xy - scene.track[-1])
         half_side = room_half_side(scene.site, "human")
         self.offered = {"continue": self.current is not None, "agents": {}}
@@ -435,16 +450,36 @@ class SkillPlanner(QueryPlanner):
                 fields |= {"agent": c["agent"], "name": self.names[c["agent"]], "side": c["side"]}
             lines.append(load_prompt("skill_options", f"continue_{c['skill']}").format(**fields))
         lines += [load_prompt("skill_options", "walk"), load_prompt("skill_options", "wait")]
+        self.side_orders, self.side_record = {}, {"old_sides": {}, "side_orders": {}, "held": None}
         for p in scene.others:
             agent = REPLY_AGENTS[p["kind"]]
             name = self.names[agent]
             contact = pair_distances(self.trip["agent"], p["id"], scene.site)[0]
-            sides = [s for s in SIDES["crossing" if crossing(d, p["velocity"]) else "beside"]
-                     if side_is_free(s, d, p["xy"], p["velocity"], contact, half_side)]
+            is_crossing = crossing(d, p["velocity"])
+            free = lambda pool: [s for s in pool if side_is_free(s, d, p["xy"], p["velocity"], contact, half_side)]
+            pair = free(SIDES["crossing" if is_crossing else "beside"])
+            if self.exp.side_words == "pairs":
+                sides, texts = pair, ["side_" + s.replace(" ", "_") for s in pair]
+            else:
+                if pair:
+                    self.side_record["old_sides"][agent] = pair
+                if self.held is not None and self.held[0] == agent:
+                    orders = self.held[1]
+                    self.side_record["held"] = agent
+                elif is_crossing:
+                    toward_left = d[0] * p["velocity"][1] - d[1] * p["velocity"][0] > 0  # cross(d, v) > 0
+                    orders = {"left": "behind" if toward_left else "in front", "right": "in front" if toward_left else "behind"}
+                else:
+                    orders = {"left": None, "right": None}
+                self.side_orders[agent] = orders
+                sides = free(SIDES["beside"])
+                texts = ["side_" + s + ("" if orders[s] is None else "_" + orders[s].replace(" ", "_")) for s in sides]
+                if sides:
+                    self.side_record["side_orders"][agent] = {s: orders[s] for s in sides}
             if not sides:
                 continue
             self.offered["agents"][agent] = sides
-            phrases = [load_prompt("skill_options", "side_" + s.replace(" ", "_")).format(name=name) for s in sides]
+            phrases = [load_prompt("skill_options", text).format(name=name) for text in texts]
             lines.append(load_prompt("skill_options", f"pass_{len(sides)}").format(agent=agent, name=name, side1=phrases[0], side2=phrases[-1]))
         return load_prompt("skill_options", "list").format(lines="\n".join(lines))
 
@@ -477,13 +512,20 @@ class SkillPlanner(QueryPlanner):
 
     def positions(self, value, scene):
         """The walker's position after one 0.4 s step of the chosen skill, and the requested speed (m/s, 0 for wait). Advances the
-        planner's state, so it is called once per executed decision."""
+        planner's state, so it is called once per executed decision. With the side words left_right, a pass with an agent chosen while
+        the skill under way is not a pass with that agent starts a new pass, and the agent's side orders of this turn (closing_text) are
+        held until the pass ends: a pass with the same agent (either side) or continue keeps it going, any other skill ends it."""
         if self.velocity is None:  # the first decision starts from the motion the state gives
             self.velocity, self.heading = scene.speed * np.array([np.cos(scene.heading), np.sin(scene.heading)]), scene.heading
         previous = self.current
         if value["skill"] != "continue":
             self.current = self.choice(value, scene)
             self.sign = 0
+            if self.exp.side_words == "left_right":
+                if value["skill"] != "pass":
+                    self.held = None
+                elif previous is None or previous["skill"] != "pass" or previous["agent"] != value["agent"]:
+                    self.held = (value["agent"], self.side_orders[value["agent"]])
         c, xy, goal = self.current, scene.track[-1], scene.goal_xy
         j = SCORED_STEP * (len(scene.track) - 1)  # the series sample at the scene's time
         walk_avoiding = None
@@ -512,6 +554,8 @@ class SkillPlanner(QueryPlanner):
         self.record = {"options": self.offered, **c, "continued": value["skill"] == "continue", "switched": switched,
                        "turning_side": {1: "left", -1: "right"}.get(self.sign) if c["skill"] == "pass" else None,
                        "substeps_m": substeps.tolist(), "walk_avoiding_substeps": walk_avoiding}
+        if self.exp.side_words == "left_right":
+            self.record |= self.side_record
         return substeps[-1:], np.array([c["requested_m_s"]])
 
     def choice(self, value: dict, scene: Scene) -> dict:

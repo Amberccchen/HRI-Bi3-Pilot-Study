@@ -12,6 +12,7 @@ from traj_gen.harness.episodes import BaselineEpisode, ClosedLoopBaselineEpisode
 from traj_gen.observation.scene import DT
 from traj_gen.outputs.baselines import ReplayPlanner, StraightPlanner, VelocityObstacleWalkPlanner
 from traj_gen.outputs.planner import QueryPlanner
+from traj_gen.outputs.skills import SIDE_WORDS
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class Experiment:
     true_future: bool = False  # give the other agents' recorded future positions in the text each turn
     check_rounds: int = 0  # check each plan against the recorded futures and report the first conflict back, up to this many revisions
     speed_limit: bool = False  # a planned person's system prompt states the top speed as a number (observation.prompting.PromptBuilder)
+    side_words: str = SIDE_WORDS[0]  # the words of the pass sides in the skills option list (outputs.skills.SkillPlanner)
 
     @property
     def predict(self) -> bool:
