@@ -5,18 +5,20 @@
   course it is the plain walk (walk_substeps), a straight line once the walker heads at the goal, with two exceptions: a walk entered above
   the chosen speed slows as fast as the bound allows (candidate_velocities drops faster candidates), and near a wall the walk brakes for it
   (can_stop_inside).
+- walk and pass never back away from the goal: no selected velocity has a component along the direction to the goal below
+  -RETREAT_TOLERANCE_M_S, and when no such velocity keeps the walls the walker slows toward a stop within the acceleration bound.
 - pass: toward the goal at the chosen speed, avoiding both other agents with a velocity obstacle, on the chosen side of the named one
   (vo_pass_substeps), inside the walls. It lasts until another skill is chosen.
 - wait: slow to a stop and stand.
 - continue: keep the current skill with its agent, side and speed.
 
 The pass picks, at every 0.1 s sub-step, the velocity closest to the preferred velocity (straight to the goal at the chosen speed, slowing
-to stop at it) among candidates sampled from the admissible set around the walker's current velocity (a change of at most
-VO_MAX_ACCEL_M_S2 * SUB_DT) that keep every other agent's velocity obstacle clear for VO_HORIZON_S, and, for the named agent, that keep it
-on the chosen side. Inside a 0.4 s decision the other agents are read from the trip's 10 Hz input series at every sub-step (position,
-and velocity as the observation defines it), never from their future in the text. The walker's 10 Hz velocity carries over from one
-decision to the next, and it is the walker's velocity at the end of the last sub-step. Every skill changes that velocity by at most
-VO_MAX_ACCEL_M_S2 * SUB_DT per sub-step, so a switch between skills turns and changes speed smoothly.
+to stop at it) among candidates sampled from the admissible set around the walker's current velocity (a change of at most VO_MAX_ACCEL_M_S2
+* SUB_DT) that keep every other agent's velocity obstacle clear for VO_HORIZON_S, and, for the named agent, that keep it on the chosen side,
+among those that do not retreat from the goal. Inside a 0.4 s decision the other agents are read from the trip's 10 Hz input series at every
+sub-step (position, and velocity as the observation defines it), never from their future in the text. The walker's 10 Hz velocity carries
+over from one decision to the next, and it is the walker's velocity at the end of the last sub-step. Every skill changes that velocity by at
+most VO_MAX_ACCEL_M_S2 * SUB_DT per sub-step, so a switch between skills turns and changes speed smoothly.
 
 Sides. "left" / "right" keep the agent on the walker's left or right, judged along d, the walker's direction to its goal. "in front" /
 "behind" cross ahead of or behind a moving agent's direction of travel. They are offered when the agent moves at CROSSING_MIN_SPEED_M_S
@@ -41,15 +43,24 @@ CROSSING_ANGLES_DEG = (45.0, 135.0)  # ... when its direction of travel is withi
 # The walker's speed in a pass is capped at this times the chosen speed: Helbing's v_max = 1.3 v0.
 PASS_CAP_MULTIPLIER = 1.3
 # Velocity obstacle pass.
-# Time horizon: a convention, not a measurement. The RVO2 library examples use 5 s (Blocks, Roadmap) and 10 s (Circle) (github.com/snape/RVO2 examples).
-VO_HORIZON_S = 5.0
+# Time horizon: people react to others within a time to collision of about 3 s. Karamouzas, Skinner and Guy 2014 (Phys. Rev. Lett. 113, 238701,
+# "Universal power law governing pedestrian interactions") find "an appropriate value is τ0≈3 s", a lower bound on the range of unscreened
+# interactions. The same value as metrics.human_similarity.ENCOUNTER_HORIZON_S. The RVO2 library examples use 5 s (Blocks, Roadmap) and 10 s
+# (Circle).
+VO_HORIZON_S = 3.0
+# No retreat: walk and pass never select a velocity whose component along the unit vector to the goal is below -RETREAT_TOLERANCE_M_S. When no
+# such velocity keeps the walls (and the side), the walker slows toward a stop within the acceleration bound. The project's own design rule, not
+# a published one: none of the offered skills means backing away, and the skill for stopping is wait, so the executor stays within the skill
+# the model chose.
+RETREAT_TOLERANCE_M_S = 0.05
 # Edge-to-edge margin added to the contact distance, by the other agent's kind. A convention within the 0.2 to 0.4 m lateral distances tested by
 # Pacchierotti, Christensen and Jensfelt 2006 (RO-MAN, "Evaluation of passing distance for social robots") and above the 0.2 m discomfort distance of
 # Chen, Liu, Kreiss and Alahi 2019 (ICRA, CrowdNav). Not a measured pedestrian gap.
 VO_MARGIN_M = {"robot": 0.3, "human": 0.3}
-# Edge-to-edge margin added to the contact distance in walk, for both kinds of agent. Chosen from an open-loop replay test of the recorded
-# replies, not a published value.
-WALK_MARGIN_M = 0.1
+# Edge-to-edge margin added to the contact distance in walk, for both kinds of agent: the same value and convention as VO_MARGIN_M (within the
+# 0.2 to 0.4 m passing distances of Pacchierotti, Christensen and Jensfelt 2006, above the 0.2 m discomfort distance of CrowdNav), so walk and
+# pass keep the same edge-to-edge margin. Not a measured pedestrian gap.
+WALK_MARGIN_M = 0.3
 # s * m/s. van den Berg, Lin and Manocha 2008 give the penalty form w / tc + |v_pref - v| but no value for w.
 VO_PENALTY_WEIGHT = 1.0
 # Maximum acceleration (m/s^2) of the walker in a pass, the bound of the admissible set of van den Berg, Lin and Manocha 2008 (Sec. IV-B):
@@ -255,19 +266,22 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
     at the goal), and the walker passes in front of the agent when q . v_agent > 0. A closing candidate (w . p < 0) is excluded when it puts
     the agent on the wrong side. A candidate that does not close on the passed agent is never excluded by the side rule, for all four
     sides: its q is p, the agent's side now, so while the agent was on the wrong side along d every non-closing velocity would be excluded,
-    including the collision-free ones, and a slow walker crept into contact. No candidate is excluded while the walker is past the agent along d ((agent - xy) . d <= 0, which
-    includes an agent coming from behind until it draws level). The side fallback's grid targets keep the closest-approach judgment
-    (vo_assess) without this exception. "left" / "right" keep sign at +1 / -1.
-    "in front" / "behind" use the in front / behind rule while the agent moves at CROSSING_MIN_SPEED_M_S or more, and store the left /
-    right sign of the chosen velocity when it closes. Below that speed they keep the stored sign (no constraint while it is 0). Selection: vo_select over the candidates that keep the walls and the side. When none keeps the side, the
-    walker steers toward the side: vo_select over the unbounded velocities (grid_velocities) that keep the side and the room gives a target,
-    and vo_select over the wall-keeping candidates with that target in place of the preferred velocity is taken (an adjustment of the side
-    rule to the bound). With no such target the side is dropped, and with no wall-keeping candidate the one that overshoots the walls least
-    is taken. Returns the (n, 2) walker positions, its velocity and the side sign after the last sub-step, the (n,) centre distances to the
-    passed agent (with passed None, to the nearer agent) at samples j + 1 .. j + n, and the number of avoiding sub-steps: those whose selected velocity differs by more than 1e-9
-    from the plain walk's from the same state (bounded_toward(v, the preferred velocity), as walk_substeps takes it) while the plain walk's
-    velocity is not clear of every inflated radius for VO_HORIZON_S, so the other agents caused the change (not the walls or a speed above
-    the cap)."""
+    including the collision-free ones, and a slow walker crept into contact. No candidate is excluded while the walker is past the agent
+    along d ((agent - xy) . d <= 0, which includes an agent coming from behind until it draws level). The side fallback's grid targets keep
+    the closest-approach judgment (vo_assess) without this exception. "left" / "right" keep sign at +1 / -1. "in front" / "behind" use the
+    in front / behind rule while the agent moves at CROSSING_MIN_SPEED_M_S or more, and store the left / right sign of the chosen velocity
+    when it closes. Below that speed they keep the stored sign (no constraint while it is 0). Selection: vo_select over the candidates that
+    keep the walls and the side. When none keeps the side, the walker steers toward the side: vo_select over the unbounded velocities
+    (grid_velocities) that keep the side and the room gives a target, and vo_select over the wall-keeping candidates with that target in
+    place of the preferred velocity is taken (an adjustment of the side rule to the bound). With no such target the side is dropped, and
+    with no wall-keeping candidate the one that overshoots the walls least is taken. No retreat: every selection above (the candidates and
+    the grid targets) is limited to velocities whose component along d is at least -RETREAT_TOLERANCE_M_S. When no such candidate keeps the
+    walls, the walker slows toward a stop (bounded_toward(v, 0)), so a walker blocked ahead brakes and stands rather than backing away.
+    Returns the (n, 2) walker positions, its velocity and the side sign after the last sub-step, the (n,) centre distances to the passed
+    agent (with passed None, to the nearer agent) at samples j + 1 .. j + n, and the number of avoiding sub-steps: those whose selected
+    velocity differs by more than 1e-9 from the plain walk's from the same state (bounded_toward(v, the preferred velocity), as
+    walk_substeps takes it) while the plain walk's velocity is not clear of every inflated radius for VO_HORIZON_S, so the other agents
+    caused the change (not the walls or a speed above the cap)."""
     limit = half_side - PERSON_BODY_RADIUS_M
     cap = min(cap_multiplier * speed, SPEED_CAP_M_S["human"])
     if side in ("left", "right"):
@@ -284,12 +298,18 @@ def vo_pass_substeps(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: flo
         ttc, ttc_contact, approach, side_ok, side_lr, side_closing = vo_assess(candidates, xy, agents, radii, contacts, passed, side, sign, d)
         side_ok = side_ok | ~side_closing  # a candidate that does not close on the passed agent is never excluded by the side rule
         walls_ok = can_stop_inside(xy, candidates, limit)
-        index = vo_select(candidates, v_pref, ttc, ttc_contact, approach, side_ok & walls_ok)
-        if index is None and walls_ok.any():
+        forward = candidates @ d >= -RETREAT_TOLERANCE_M_S
+        index = vo_select(candidates, v_pref, ttc, ttc_contact, approach, side_ok & walls_ok & forward)
+        if index is None and (walls_ok & forward).any():
             grid = grid_velocities(v_pref, cap)
             g_ttc, g_contact, g_approach, g_side, _, _ = vo_assess(grid, xy, agents, radii, contacts, passed, side, sign, d)
-            target = vo_select(grid, v_pref, g_ttc, g_contact, g_approach, g_side & stays_inside(xy, grid, limit).all(axis=1))
-            index = vo_select(candidates, v_pref if target is None else grid[target], ttc, ttc_contact, approach, walls_ok)
+            g_forward = grid @ d >= -RETREAT_TOLERANCE_M_S
+            target = vo_select(grid, v_pref, g_ttc, g_contact, g_approach, g_side & g_forward & stays_inside(xy, grid, limit).all(axis=1))
+            index = vo_select(candidates, v_pref if target is None else grid[target], ttc, ttc_contact, approach, walls_ok & forward)
+        if index is None and walls_ok.any():  # no forward velocity keeps the walls: slow toward a stop
+            candidates = np.vstack([candidates, bounded_toward(v, np.zeros(2))])
+            ttc, ttc_contact, approach, side_ok, side_lr, side_closing = vo_assess(candidates, xy, agents, radii, contacts, passed, side, sign, d)
+            index = len(candidates) - 1
         if index is None:
             overshoot = np.abs(xy + SUB_DT * candidates).max(axis=1)
             index = vo_select(candidates, v_pref, ttc, ttc_contact, approach, overshoot <= overshoot.min() + 1e-12)
@@ -343,8 +363,9 @@ def walk_decision(xy: np.ndarray, v: np.ndarray, goal: np.ndarray, speed: float,
                   site: dict) -> tuple[np.ndarray, np.ndarray, int]:
     """One 0.4 s decision of the walk skill from sample j of the other agents' 10 Hz series (other_inputs): vo_pass_substeps with no side,
     each agent inflated to its contact distance plus WALK_MARGIN_M, the speed capped at the chosen speed (cap_multiplier 1), inside the room
-    of the person's half side. Returns the (SCORED_STEP, 2) positions, the velocity after the last sub-step and walk_avoiding_substeps. Used by
-    SkillPlanner's walk and by the velocity_obstacle baseline (outputs.baselines.VelocityObstacleWalkPlanner)."""
+    of the person's half side, never retreating from the goal (RETREAT_TOLERANCE_M_S). Returns the (SCORED_STEP, 2) positions, the velocity
+    after the last sub-step and walk_avoiding_substeps. Used by SkillPlanner's walk and by the velocity_obstacle baseline
+    (outputs.baselines.VelocityObstacleWalkPlanner)."""
     radii = [contact + WALK_MARGIN_M for contact in contacts]
     substeps, v, _, _, avoiding = vo_pass_substeps(xy, v, goal, speed, series, radii, contacts, None, j, None, 0, room_half_side(site, "human"),
                                                    SCORED_STEP, cap_multiplier=1.0)

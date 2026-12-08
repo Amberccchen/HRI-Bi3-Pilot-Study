@@ -14,8 +14,8 @@ from traj_gen.harness.episodes import save_trajectory
 from traj_gen.harness.presets import PRESETS
 from traj_gen.observation.prompting import PromptBuilder
 from traj_gen.observation.scene import Scene, track_motion
-from traj_gen.outputs.skills import (PASS_CAP_MULTIPLIER, SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, WALK_MARGIN_M, candidate_velocities, crossing,
-                                     side_is_free, vo_assess, vo_pass_substeps, wait_substeps, walk_substeps)
+from traj_gen.outputs.skills import (PASS_CAP_MULTIPLIER, RETREAT_TOLERANCE_M_S, SUB_DT, VO_MARGIN_M, VO_MAX_ACCEL_M_S2, WALK_MARGIN_M,
+                                     candidate_velocities, crossing, side_is_free, vo_assess, vo_pass_substeps, wait_substeps, walk_substeps)
 
 LAAS_SITE = {**SITE, "footprint_m": [0.668, 0.668]}  # the PR2 at LAAS
 HALF_SIDE = 2.0  # the 3.5 m room: walls 2.0 m from the centre
@@ -95,12 +95,51 @@ def test_vo_walker_crosses_a_crossing_robot_on_the_chosen_side(side):
 
 @pytest.mark.parametrize("side", ["left", "right"])
 def test_vo_walker_passes_a_head_on_person_on_the_chosen_side(side):
-    person = series((0.0, 1.5), (0.0, -1.0))
+    """A person walking head-on at 0.5 m/s, slow enough that the walker has time to sidestep without backing away (RETREAT_TOLERANCE_M_S):
+    the walker passes on the chosen side, sidestepping off the line, without contact. At 1 m/s it brakes and stands instead
+    (test_vo_walker_brakes_and_stands_before_a_fast_head_on_person)."""
+    person = series((0.0, 1.5), (0.0, -0.5))
     positions, distances, contact, _ = vo_run([person], ["human"], side, steps=40)
     k = closest_index(distances)
     print("VO head-on person", side, "closest", distances.min(), "contact", contact)
     assert distances.min() >= contact
+    assert np.sign(positions[k][0]) == (1 if side == "left" else -1) and abs(positions[k][0]) > contact
     assert np.sign(cross(D, person[k + 1] - positions[k])) == (1 if side == "left" else -1)
+
+
+def test_vo_walker_brakes_and_stands_before_a_fast_head_on_person():
+    """A person walking head-on at 1 m/s toward a walker at 1 m/s, 3 m apart. No candidate within the acceleration bound is clear for
+    VO_HORIZON_S, and the penalty of vo_select prefers braking to a sidestep, so the walker slows. Backing away is not allowed
+    (RETREAT_TOLERANCE_M_S), so it stands on its line until the person, who replays its series and does not react, reaches it: the
+    closest approach is inside the contact distance. Kept as an explicit record of this behaviour of no retreat (before it, the walker backed
+    away ahead of the person and then sidestepped)."""
+    person = series((0.0, 1.5), (0.0, -1.0))
+    positions, distances, contact, _ = vo_run([person], ["human"], "left", steps=40)
+    k = closest_index(distances)
+    velocities = np.diff(np.vstack([WALKER, positions]), axis=0) / SUB_DT
+    print("VO fast head-on person: closest", distances.min(), "at", k, "speed there", np.linalg.norm(velocities[k]))
+    assert np.abs(positions[: k + 1, 0]).max() < 0.05 and np.linalg.norm(velocities[k]) <= 0.05 + 1e-9
+    assert distances.min() < contact
+
+
+@pytest.mark.parametrize("skill", ["walk", "pass left", "pass right"])
+def test_walker_blocked_ahead_never_retreats_from_the_goal(skill):
+    """Blocked ahead: a person walking head-on at 1 m/s on the walker's line and a second person 0.8 m behind the walker coming up at 1 m/s.
+    No selected sub-step velocity of walk or pass has a component along the unit vector to the goal (from the position before the sub-step)
+    below -RETREAT_TOLERANCE_M_S. Before no retreat the walker backed away from the person ahead."""
+    others = [series((0.0, 1.5), (0.0, -1.0)), series((0.0, -2.3), (0.0, 1.0))]
+    contacts = [pair_distances("human0", "human1", LAAS_SITE)[0]] * 2
+    margin = WALK_MARGIN_M if skill == "walk" else VO_MARGIN_M["human"]
+    side = None if skill == "walk" else skill.split()[1]
+    positions, _, _, _, _ = vo_pass_substeps(WALKER, np.array([0.0, 1.0]), GOAL, 1.0, others, [c + margin for c in contacts], contacts,
+                                             None if skill == "walk" else 0, 0, side, 0, HALF_SIDE, 40,
+                                             1.0 if skill == "walk" else PASS_CAP_MULTIPLIER)
+    before = np.vstack([WALKER, positions[:-1]])
+    velocities = (positions - before) / SUB_DT
+    to_goal = (GOAL - before) / np.linalg.norm(GOAL - before, axis=1)[:, None]
+    along = np.einsum("ij,ij->i", velocities, to_goal)
+    print("blocked", skill, "smallest component toward the goal", along.min())
+    assert along.min() >= -RETREAT_TOLERANCE_M_S - 1e-9
 
 
 def test_vo_second_agent_is_avoided_while_passing_the_named_one():
@@ -206,7 +245,7 @@ def test_a_switch_into_walk_or_wait_changes_the_velocity_at_most_by_the_bound():
 
 # Walk with avoidance: the velocity obstacle with no side
 
-FAR = [series((-1.8, 1.8), (0.0, 0.0)), series((1.8, -1.8), (0.0, 0.0))]  # a robot and a person standing in two corners, off the walker's line
+FAR = [series((-1.8, 1.8), (0.0, 0.0)), series((-1.8, -1.8), (0.0, 0.0))]  # a robot and a person in the two left corners, off the walker's line
 
 
 def walk_run(others, kinds, speed=1.0, goal=GOAL, start=WALKER, steps=50, site=LAAS_SITE, v0=None):
@@ -296,7 +335,7 @@ def test_vo_walker_close_behind_a_standing_robot_off_its_line_gets_past_without_
     moving (0, 1.2), side "right": the robot should end on the walker's right, so the walker would pass left of it). Since a candidate that
     does not close on the passed agent is never excluded by the side rule, the walker may sidestep away and pass
     with the robot on the unchosen side from these starts: collision-freedom comes before the side. Checks that it gets past (the closest
-    approach is inside the run) without contact. test_vo_walker_further_behind_keeps_the_side covers the start from which the side is kept."""
+    approach is inside the run) without contact. test_vo_walker_further_behind_keeps_the_side covers a start from which the side is kept."""
     robot = series((robot_x, 0.0), (0.0, 0.0))
     positions, distances, contact, _ = vo_run([robot], ["robot"], side, start=(0.0, start_y), v0=(0.0, v0), speed=1.0, steps=50, site=SITE)
     k = closest_index(distances)
@@ -306,10 +345,12 @@ def test_vo_walker_close_behind_a_standing_robot_off_its_line_gets_past_without_
 
 
 def test_vo_walker_further_behind_keeps_the_side():
-    """The case of the test above that starts 1.1 m behind the robot (robot at (-0.3, 0), side "right", 1.3 m/s): from there the walker keeps
-    the chosen side, with the robot on its right along d at the closest approach, and no contact."""
+    """The case of the test above with the start 1.2 m behind the robot (robot at (-0.3, 0), side "right", 1.3 m/s): from there the walker
+    keeps the chosen side, with the robot on its right along d at the closest approach, and no contact. From 1.1 m behind it passes with the
+    robot on its left: with VO_HORIZON_S at 3 s it starts to avoid later than with 5 s, and 1.2 m is the closest start (in 0.1 m steps) from
+    which the side is kept."""
     robot = series((-0.3, 0.0), (0.0, 0.0))
-    positions, distances, contact, _ = vo_run([robot], ["robot"], "right", start=(0.0, -1.1), v0=(0.0, 1.3), speed=1.0, steps=50, site=SITE)
+    positions, distances, contact, _ = vo_run([robot], ["robot"], "right", start=(0.0, -1.2), v0=(0.0, 1.3), speed=1.0, steps=50, site=SITE)
     k = closest_index(distances)
     assert 0 < k < len(distances) - 1
     assert np.sign(cross(D, robot[k + 1] - positions[k])) == -1
@@ -549,15 +590,16 @@ def walk_decisions(trip, speed: float, decisions: int = 25):
 def test_planner_walk_keeps_the_walk_margin_from_an_agent_on_its_line(on_line):
     """Through the planner, with the robot (the first other agent) or the person (the second) standing 1.5 m ahead on the walker's line and the
     other one far away: the closest approach is at least the contact distance plus WALK_MARGIN_M (tolerance as in
-    test_walk_gets_past_an_agent_standing_on_its_line_outside_the_margin) and below contact plus 0.2 m, so it is the walk's margin and not
-    VO_MARGIN_M (0.3 m), and the walker reaches its goal."""
+    test_walk_gets_past_an_agent_standing_on_its_line_outside_the_margin) and below it plus 0.1 m, so the walker keeps the walk's margin
+    without a wider detour, and the walker reaches its goal. WALK_MARGIN_M equals VO_MARGIN_M (0.3 m), so the gap does not tell the two
+    apart."""
     ahead, far = (0.1, 0.1), (-1.9, -1.9)
     trip = walk_trip(ahead if on_line == "robot" else far, lambda t: ahead if on_line == "person" else (1.9, -1.9))
     substeps, _, (robot, person), avoiding = walk_decisions(trip, 1.0)
     agent = "robot" if on_line == "robot" else "human1"
     gap = np.linalg.norm(substeps - (robot if on_line == "robot" else person), axis=1).min() - pair_distances("human0", agent, SITE)[0]
     print("planner walk past", on_line, "gap", gap)
-    assert WALK_MARGIN_M - 1e-9 <= gap < 0.2
+    assert WALK_MARGIN_M - 1e-9 <= gap < WALK_MARGIN_M + 0.1
     assert np.linalg.norm(substeps[-1] - SITE["stations"]["3"]["human_xy"]) < 0.05 and sum(avoiding) > 0
 
 
