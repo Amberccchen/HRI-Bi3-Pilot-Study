@@ -3,7 +3,7 @@ baselines without a model.
 
 A model experiment is built from harness settings (harness.presets.Harness.experiment), whose id it carries. The baselines (BASELINES:
 straight, replay and velocity_obstacle) are fixed experiments, chosen by name on the command line, each in its own run folder level <run>/<id>/.
-velocity_obstacle (the skills arm's walk skill at the straight-line speed, closed loop) is for a planned person only (BASELINE_KINDS).
+velocity_obstacle (the skills arm's walk skill at a fixed walking speed, closed loop) is for a planned person only (BASELINE_KINDS).
 """
 
 from dataclasses import dataclass

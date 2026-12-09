@@ -1,9 +1,9 @@
-"""The baselines without a model: a straight line to the goal, the recorded path, and the skills arm's walk skill at the straight-line speed."""
+"""The baselines without a model: a straight line to the goal, the recorded path, and the skills arm's walk skill at a fixed walking speed."""
 
 import numpy as np
 
 from preprocessing.bi3_derived import SCORED_STEP
-from traj_gen.agents import STRAIGHT_LINE_SPEED_M_S
+from traj_gen.agents import STRAIGHT_LINE_SPEED_M_S, VELOCITY_OBSTACLE_SPEED_M_S
 from traj_gen.observation.scene import DT
 from traj_gen.outputs.planner import Planner, retime
 from traj_gen.outputs.skills import other_inputs, skill_others, walk_decision
@@ -30,7 +30,7 @@ class ReplayPlanner(Planner):
 
 class VelocityObstacleWalkPlanner(Planner):
     """Baseline for a planned person: every 0.4 s step, the walk skill of the skills arm (outputs.skills.walk_decision, the velocity obstacle
-    with no side) toward the goal at STRAIGHT_LINE_SPEED_M_S["human"], from what that walk reads at the step: the scene and the other agents'
+    with no side) toward the goal at VELOCITY_OBSTACLE_SPEED_M_S, from what that walk reads at the step: the scene and the other agents'
     10 Hz input series up to the step's sample. Closed loop, one decision per call of positions. The first decision starts from the scene's
     motion and later ones from the velocity the last one left, as SkillPlanner does. The other agents replay their recordings and do not react."""
 
@@ -38,7 +38,7 @@ class VelocityObstacleWalkPlanner(Planner):
         super().__init__(exp, trip, framing, thinking)
         if self.kind != "human":
             raise ValueError(f"the velocity_obstacle baseline is for a planned person, not a {self.kind}: it executes the person walk skill")
-        self.speed = STRAIGHT_LINE_SPEED_M_S["human"]
+        self.speed = VELOCITY_OBSTACLE_SPEED_M_S
         self.ids = list(skill_others(trip).values())
         self.velocity = None   # m/s, after the last sub-step; None before the first decision
         self.heading = None    # radians, the last heading while moving

@@ -10,14 +10,14 @@ import pytest
 from preprocessing.bi3_derived import SCORED_STEP
 from tests.fake_trips import SITE, robot_trip
 from tests.test_skills import walk_trip
-from traj_gen.agents import ARRIVAL_RADIUS_M, STRAIGHT_LINE_SPEED_M_S, pair_distances
+from traj_gen.agents import ARRIVAL_RADIUS_M, VELOCITY_OBSTACLE_SPEED_M_S, pair_distances
 from traj_gen.harness.episodes import ClosedLoopBaselineEpisode
 from traj_gen.harness.experiments import BASELINES
 from traj_gen.harness.presets import PRESETS
 from traj_gen.observation.scene import DT
 
 EXP = BASELINES["velocity_obstacle"]
-SPEED = STRAIGHT_LINE_SPEED_M_S["human"]
+SPEED = VELOCITY_OBSTACLE_SPEED_M_S
 
 
 def crossing_person(t):
@@ -60,7 +60,7 @@ class SkillWalk:
 
 @pytest.mark.parametrize("units", ["m", "px"])
 @pytest.mark.parametrize("new_walk", [True, False])
-def test_baseline_equals_the_skills_walk_at_the_straight_line_speed(tmp_path, units, new_walk):
+def test_baseline_equals_the_skills_walk_at_the_fixed_walking_speed(tmp_path, units, new_walk):
     """A robot standing near the line and a crossing person, so the walk steers. The baseline matches both a new walk every step and walk
     then continue: the walk keeps no state across decisions but the velocity, so the two replies give the same motion."""
     trip = walk_trip((0.25, 0.3), crossing_person)
@@ -90,7 +90,7 @@ def test_a_decision_does_not_read_the_other_agents_after_its_step(tmp_path):
     assert any(p["substeps_m"] != q["substeps_m"] for p, q in zip(a[k + 1:], b[k + 1:]))
 
 
-def test_a_free_course_reaches_the_goal_at_the_straight_line_speed(tmp_path):
+def test_a_free_course_reaches_the_goal_at_the_fixed_walking_speed(tmp_path):
     trip = walk_trip((1.9, 1.9), lambda t: (-1.9, -1.9))
     ep = run_episode(trip, tmp_path)
     path = ep.track[trip["start_index"]:]
