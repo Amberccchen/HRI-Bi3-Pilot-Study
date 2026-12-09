@@ -4,13 +4,14 @@ A trajectory is one goal-to-goal move of one person, sampled every STEP_S second
 station's visit radius to entering the goal station's. Generated and real trajectories must be cut by that
 same rule before their features are compared, so that both sets describe the same segment of a move.
 
-The features follow THOR (Rudenko et al., RA-L 2020): speed per step, the absolute turning angle between
-consecutive 0.8 s displacements, the trajectory's minimum distance to the robot, and its minimum distance to
-the other person. Distances are between body centres.
+The features: speed per step, the absolute turning angle between consecutive 0.8 s displacements, the trajectory's
+minimum distance to the robot, and its minimum distance to the other person. Speed and the minimum distance between
+people are human-motion metrics of THOR (Rudenko et al., RA-L 2020, Sec. IV-B) and of the Bi3 paper (Sec. VI); the
+turning angle and the distance to the robot are this study's own. Distances are between body centres.
 
 The interaction features describe how the person moves around the robot and the other person, and need the body radii.
 A step is on the approach to an agent when the two close on each other and their predicted closest pass (the minimal
-predicted distance of Olivier et al., Gait Posture 2012, with both keeping their velocities) leaves less than
+predicted distance of Olivier et al., "Minimal predicted distance", Gait Posture 2012, with both keeping their velocities) leaves less than
 ENCOUNTER_DISTANCE_M minus two person radii between the bodies, within ENCOUNTER_HORIZON_S. Between two people this is
 ENCOUNTER_DISTANCE_M between centres, and a larger robot is approached from further away. The scored interaction features
 (INTERACTION_FEATURE_NAMES) treat the robot and the other person alike: the share of steps on the approach to either, and
@@ -18,8 +19,8 @@ the turning angles classed by whether the previous step was on such an approach,
 prediction before the person's response and not on the response itself. The breakdown features (BREAKDOWN_FEATURE_NAMES)
 split these by agent and add speed by the same class, a second class for the ENCOUNTER_HORIZON_S after an approach ends,
 and path efficiency (OpenTraj, Amirian et al., ACCV 2020), the straight-line distance over the path length. Each record also describes the pass of
-each agent (pass_record): the side it was passed on and, at a crossing, who went first (Olivier et al., Gait Posture
-2013).
+each agent (pass_record): the side it was passed on and, at a crossing, who went first (the order as in Olivier et al., "Collision
+avoidance between two walkers: role-dependent strategies", Gait Posture 2013; the side has no published source here).
 
 Two sets are compared per feature by the Wasserstein-1 distance (W1) in the feature's units. Each W1 comes
 with a bootstrap interval over trajectories and with a real-against-real reference: the W1 of a random subset of
@@ -43,7 +44,7 @@ STEP_S = 1 / TRIP_HZ  # sampling interval of every input track, s
 TURN_WINDOW_STEPS = 2  # turning angles compare displacements over 2 steps, 0.8 s
 FEATURE_NAMES = ("speed", "turning_angle", "min_distance_robot", "min_distance_human")
 # Walkers adapt their path only when the predicted closest pass between two people's centres is under about 1 m (Olivier et al. 2012),
-# and interaction fades beyond a time to collision of about 3 s (Karamouzas, Skinner and Guy, PRL 2014).
+# and the range of pedestrian interactions is about 3 s in time to collision (Karamouzas, Skinner and Guy, PRL 2014, a lower-bound estimate).
 ENCOUNTER_DISTANCE_M = 1.0
 ENCOUNTER_HORIZON_S = 3.0
 # Who passes first is read only at a crossing: the passed agent moves at least this fast and the two headings meet at an angle in

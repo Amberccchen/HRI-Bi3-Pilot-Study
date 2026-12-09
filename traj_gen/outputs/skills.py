@@ -40,12 +40,12 @@ from traj_gen.outputs.planner import QueryPlanner
 SUB_DT = 1 / INPUT_HZ  # s per sub-step of a skill. SCORED_STEP sub-steps make one 0.4 s decision
 CROSSING_MIN_SPEED_M_S = 0.15     # an agent at least this fast can be crossed in front of or behind
 CROSSING_ANGLES_DEG = (45.0, 135.0)  # ... when its direction of travel is within this range of the walker's direction to its goal
-# The walker's speed in a pass is capped at this times the chosen speed: Helbing's v_max = 1.3 v0.
+# The walker's speed in a pass is capped at this times the chosen speed: the v_max = 1.3 v0 of Helbing and Molnar 1995 (Phys. Rev. E 51, 4282, Sec. IV).
 PASS_CAP_MULTIPLIER = 1.3
 # Velocity obstacle pass.
-# Time horizon: people react to others within a time to collision of about 3 s. Karamouzas, Skinner and Guy 2014 (Phys. Rev. Lett. 113, 238701,
+# Time horizon: the range of pedestrian interactions in time to collision. Karamouzas, Skinner and Guy 2014 (Phys. Rev. Lett. 113, 238701,
 # "Universal power law governing pedestrian interactions") find "an appropriate value is τ0≈3 s", a lower bound on the range of unscreened
-# interactions. The same value as metrics.human_similarity.ENCOUNTER_HORIZON_S. The RVO2 library examples use 5 s (Blocks, Roadmap) and 10 s
+# interactions, consistent with the 2 to 4 s horizons of earlier work. The same value as metrics.human_similarity.ENCOUNTER_HORIZON_S. The RVO2 library examples use 5 s (Blocks, Roadmap) and 10 s
 # (Circle).
 VO_HORIZON_S = 3.0
 # No retreat: walk and pass never select a velocity whose component along the unit vector to the goal is below -RETREAT_TOLERANCE_M_S. When no
@@ -63,10 +63,10 @@ VO_MARGIN_M = {"robot": 0.3, "human": 0.3}
 WALK_MARGIN_M = 0.3
 # s * m/s. van den Berg, Lin and Manocha 2008 give the penalty form w / tc + |v_pref - v| but no value for w.
 VO_PENALTY_WEIGHT = 1.0
-# Maximum acceleration (m/s^2) of the walker in a pass, the bound of the admissible set of van den Berg, Lin and Manocha 2008 (Sec. IV-B):
+# Maximum acceleration (m/s^2) of the walker in a pass, the bound of the admissible set of van den Berg, Lin and Manocha 2008 (ICRA, RVO):
 # AV(v) = {v' : |v'| < v_max and |v' - v| < a_max dt}, with v the walker's current velocity and dt = SUB_DT. The value is a convention, not a
-# measured limit for passing: above the mean start-up acceleration of pedestrians at signal-controlled crosswalks, 0.14 g (about 1.4 m/s^2)
-# (SAE paper 2001-01-0896, "Pedestrian Behavior at Signal-Controlled Crosswalks", abstract), and below the social-force goal force's
+# measured limit for passing: above a mean start-up acceleration of pedestrians at signal-controlled crosswalks of about 0.14 g (1.4 m/s^2)
+# attributed to Fugger et al. (unconfirmed: the abstract of SAE paper 2001-01-0896 states no such number), and below the social-force goal force's
 # acceleration from rest, (1.3 m/s) / (0.5 s) = 2.6 m/s^2 (Helbing and Molnar 1995's relaxation time).
 VO_MAX_ACCEL_M_S2 = 2.0
 VO_SPEEDS = 11    # speeds of the unbounded grid (grid_velocities), evenly from cap / VO_SPEEDS to the cap
