@@ -4,9 +4,9 @@ A trajectory is one goal-to-goal move of one person, sampled every STEP_S second
 station's visit radius to entering the goal station's. Generated and real trajectories must be cut by that
 same rule before their features are compared, so that both sets describe the same segment of a move.
 
-The features: speed per step, the absolute turning angle between consecutive 0.8 s displacements, the trajectory's
+The features are speed per step, the absolute turning angle between consecutive 0.8 s displacements, the trajectory's
 minimum distance to the robot, and its minimum distance to the other person. Speed and the minimum distance between
-people are human-motion metrics of THOR (Rudenko et al., RA-L 2020, Sec. IV-B) and of the Bi3 paper (Sec. VI); the
+people are human-motion metrics of THOR (Rudenko et al., RA-L 2020, Sec. IV-B) and of the Bi3 paper (Sec. VI). The
 turning angle and the distance to the robot are this study's own. Distances are between body centres.
 
 The interaction features describe how the person moves around the robot and the other person, and need the body radii.
@@ -20,7 +20,7 @@ prediction before the person's response and not on the response itself. The brea
 split these by agent and add speed by the same class, a second class for the ENCOUNTER_HORIZON_S after an approach ends,
 and path efficiency (OpenTraj, Amirian et al., ACCV 2020), the straight-line distance over the path length. Each record also describes the pass of
 each agent (pass_record): the side it was passed on and, at a crossing, who went first (the order as in Olivier et al., "Collision
-avoidance between two walkers: role-dependent strategies", Gait Posture 2013; the side has no published source here).
+avoidance between two walkers: role-dependent strategies", Gait Posture 2013). The side has no published source here.
 
 Two sets are compared per feature by the Wasserstein-1 distance (W1) in the feature's units. Each W1 comes
 with a bootstrap interval over trajectories and with a real-against-real reference: the W1 of a random subset of
