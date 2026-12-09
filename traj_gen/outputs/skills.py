@@ -65,8 +65,8 @@ WALK_MARGIN_M = 0.3
 VO_PENALTY_WEIGHT = 1.0
 # Maximum acceleration (m/s^2) of the walker in a pass, the bound of the admissible set of van den Berg, Lin and Manocha 2008 (ICRA, RVO):
 # AV(v) = {v' : |v'| < v_max and |v' - v| < a_max dt}, with v the walker's current velocity and dt = SUB_DT. The value is a convention, not a
-# measured limit for passing: above a mean start-up acceleration of pedestrians at signal-controlled crosswalks of about 0.14 g (1.4 m/s^2)
-# attributed to Fugger et al. (unconfirmed: the abstract of SAE paper 2001-01-0896 states no such number), and below the social-force goal force's
+# measured limit for passing: above the mean start-up acceleration of pedestrians at signal-controlled crosswalks, 0.14 +/- 0.09 g (about 1.4 m/s^2)
+# (Fugger, Randles, Stein, Whiting and Gallagher 2000, Transportation Research Record 1705:20-25, abstract), and below the social-force goal force's
 # acceleration from rest, (1.3 m/s) / (0.5 s) = 2.6 m/s^2 (Helbing and Molnar 1995's relaxation time).
 VO_MAX_ACCEL_M_S2 = 2.0
 VO_SPEEDS = 11    # speeds of the unbounded grid (grid_velocities), evenly from cap / VO_SPEEDS to the cap
