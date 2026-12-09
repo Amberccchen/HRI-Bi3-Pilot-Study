@@ -40,7 +40,8 @@ from traj_gen.outputs.planner import QueryPlanner
 SUB_DT = 1 / INPUT_HZ  # s per sub-step of a skill. SCORED_STEP sub-steps make one 0.4 s decision
 CROSSING_MIN_SPEED_M_S = 0.15     # an agent at least this fast can be crossed in front of or behind
 CROSSING_ANGLES_DEG = (45.0, 135.0)  # ... when its direction of travel is within this range of the walker's direction to its goal
-# The walker's speed in a pass is capped at this times the chosen speed: the v_max = 1.3 v0 of Helbing and Molnar 1995 (Phys. Rev. E 51, 4282, Sec. IV).
+# The walker's speed in a pass is capped at this times the chosen speed: carried over from the social-force pass (PySocialForce's
+# max_speed_multiplier); the same ratio is the v_max = 1.3 v0 of Helbing and Molnar 1995 (Phys. Rev. E 51, 4282, Sec. IV).
 PASS_CAP_MULTIPLIER = 1.3
 # Velocity obstacle pass.
 # Time horizon: the range of pedestrian interactions in time to collision. Karamouzas, Skinner and Guy 2014 (Phys. Rev. Lett. 113, 238701,
