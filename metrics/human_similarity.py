@@ -22,7 +22,7 @@ prediction before the person's response and not on the response itself. The brea
 split these by agent and add speed by the same class, a second class for the ENCOUNTER_HORIZON_S after an approach ends,
 and path efficiency (OpenTraj, Amirian et al., ACCV 2020), the straight-line distance over the path length. Each record also describes the pass of
 each agent (pass_record): the side it was passed on and, at a crossing, who went first (the order as in Olivier et al., "Collision
-avoidance between two walkers: role-dependent strategies", Gait Posture 2013). The side has no published source here.
+avoidance between two walkers: role-dependent strategies", Gait Posture 2013).
 
 Two sets are compared per feature by the Wasserstein-1 distance (W1) in the feature's units. Each W1 comes
 with a bootstrap interval over trajectories and with a real-against-real reference: the W1 of a random subset of
