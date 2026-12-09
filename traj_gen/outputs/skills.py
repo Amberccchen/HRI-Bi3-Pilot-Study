@@ -45,7 +45,7 @@ PASS_CAP_MULTIPLIER = 1.3
 # Velocity obstacle pass.
 # Time horizon: the range of pedestrian interactions in time to collision. Karamouzas, Skinner and Guy 2014 (Phys. Rev. Lett. 113, 238701,
 # "Universal power law governing pedestrian interactions") find "an appropriate value is τ0≈3 s", a lower bound on the range of unscreened
-# interactions, consistent with the 2 to 4 s horizons of earlier work. The same value as metrics.human_similarity.ENCOUNTER_HORIZON_S. The RVO2 library examples use 5 s (Blocks, Roadmap) and 10 s
+# interactions without screening by other pedestrians (the ranges observed in their crowd data were 1.4 and 2.4 s). The same value as metrics.human_similarity.ENCOUNTER_HORIZON_S. The RVO2 library examples use 5 s (Blocks, Roadmap) and 10 s
 # (Circle).
 VO_HORIZON_S = 3.0
 # No retreat: walk and pass never select a velocity whose component along the unit vector to the goal is below -RETREAT_TOLERANCE_M_S. When no
