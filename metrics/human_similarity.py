@@ -7,7 +7,9 @@ same rule before their features are compared, so that both sets describe the sam
 The features are speed per step, the absolute turning angle between consecutive 0.8 s displacements, the trajectory's
 minimum distance to the robot, and its minimum distance to the other person. Speed and the minimum distance between
 people are human-motion metrics of THOR (Rudenko et al., RA-L 2020, Sec. IV-B) and of the Bi3 paper (Sec. VI). The
-turning angle and the distance to the robot are this study's own. Distances are between body centres.
+turning angle uses the three points of THOR's curvature (first, middle and last of a segment) but keeps the angle over a
+fixed window, a discrete turning rate, instead of dividing by the distance between the points. The distance to the robot
+applies the minimum distance to the robot. Distances are between body centres.
 
 The interaction features describe how the person moves around the robot and the other person, and need the body radii.
 A step is on the approach to an agent when the two close on each other and their predicted closest pass (the minimal
