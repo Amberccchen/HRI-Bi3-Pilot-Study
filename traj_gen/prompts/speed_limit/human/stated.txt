@@ -1,0 +1,1 @@
+You can walk at most {speed_cap} {unit}/s.
